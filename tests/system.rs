@@ -30,15 +30,11 @@ fn said(program: &str, arguments: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn addresses() -> Vec<String> {
-    facts().networking.addresses.unwrap()
-}
-
 #[test]
 fn every_fact_can_be_written_as_json() {
     let facts = serde_json::to_value(facts()).unwrap();
     assert!(facts["kernel"].is_string());
-    assert!(facts["networking"]["addresses"].is_array());
+    assert!(facts["networking"]["interfaces"].is_object());
     // What went wrong isn't a fact.
     assert!(facts.get("errors").is_none());
 }
@@ -51,12 +47,28 @@ fn the_interfaces_were_listed() {
 }
 
 #[test]
-fn no_address_is_loopback_or_link_local() {
-    for address in addresses() {
-        let parsed: std::net::IpAddr = address.parse().unwrap();
-        assert!(!parsed.is_loopback(), "{address}");
-        assert!(!address.starts_with("fe80:"), "{address}");
-        assert!(!address.starts_with("169.254."), "{address}");
+fn the_host_is_known_by_its_primary_interface() {
+    let networking = facts().networking;
+    let primary = networking.primary.unwrap();
+    let interfaces = networking.interfaces.unwrap();
+    assert_eq!(networking.known_by, interfaces[&primary].known_by);
+    // It reaches somewhere, so it has an address.
+    let known_by = networking.known_by;
+    assert!(known_by.ip.is_some() || known_by.ip6.is_some());
+}
+
+#[test]
+fn every_address_is_in_the_network_it_says() {
+    for (name, interface) in facts().networking.interfaces.unwrap() {
+        let bindings = [interface.bindings, interface.bindings6];
+        for binding in bindings.into_iter().flatten().flatten() {
+            let address: std::net::IpAddr = binding.address.parse().unwrap();
+            let network: std::net::IpAddr = binding.network.parse().unwrap();
+            let netmask: std::net::IpAddr = binding.netmask.parse().unwrap();
+            assert_eq!(address.is_ipv4(), network.is_ipv4(), "{name}");
+            assert_eq!(address.is_ipv4(), netmask.is_ipv4(), "{name}");
+            assert_eq!(address.is_ipv6(), binding.scope6.is_some(), "{name}");
+        }
     }
 }
 
@@ -167,16 +179,40 @@ mod linux {
     }
 
     #[test]
-    fn no_address_is_a_privacy_address() {
-        let Some(listed) = said("ip", &["-6", "-o", "addr", "show", "temporary"]) else {
+    fn the_primary_interface_has_the_default_route() {
+        // Such as `default via 10.0.0.1 dev eth0 proto dhcp metric 100`.
+        let Some(routes) = said("ip", &["route", "show", "default"]) else {
             return;
         };
-        let privacy: Vec<&str> = listed
-            .lines()
-            .filter_map(|line| line.split_whitespace().nth(3)?.split('/').next())
-            .collect();
-        for address in addresses() {
-            assert!(!privacy.contains(&address.as_str()), "{address}");
+        let Some(route) = routes.lines().next() else {
+            return;
+        };
+        let mut words = route.split_whitespace();
+        let interface = words
+            .by_ref()
+            .skip_while(|word| *word != "dev")
+            .nth(1)
+            .unwrap();
+        assert_eq!(facts().networking.primary.as_deref(), Some(interface));
+    }
+
+    #[test]
+    fn each_interface_has_the_addresses_ip_lists() {
+        let Some(listed) = said("ip", &["-o", "addr", "show"]) else {
+            return;
+        };
+        // Such as `2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0`.
+        let interfaces = facts().networking.interfaces.unwrap();
+        for line in listed.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let (name, address) = (words[1], words[3].split('/').next().unwrap());
+            let interface = &interfaces[name];
+            let bindings = [&interface.bindings, &interface.bindings6];
+            let mut all = bindings.into_iter().flatten().flatten();
+            assert!(
+                all.any(|binding| binding.address == address),
+                "{address} on {name}"
+            );
         }
     }
 }
@@ -217,15 +253,48 @@ mod macos {
     }
 
     #[test]
-    fn no_address_is_a_privacy_address() {
-        let listed = said("ifconfig", &[]).unwrap();
-        let privacy: Vec<&str> = listed
+    fn the_primary_interface_has_the_default_route() {
+        // A host with no way out has no such route to compare with.
+        let Ok(route) = Command::new("route")
+            .args(["-n", "get", "default"])
+            .output()
+        else {
+            return;
+        };
+        let route = String::from_utf8_lossy(&route.stdout).to_string();
+        let Some(line) = route
             .lines()
-            .filter(|line| line.contains("inet6") && line.contains("temporary"))
-            .filter_map(|line| line.split_whitespace().nth(1))
-            .collect();
-        for address in addresses() {
-            assert!(!privacy.contains(&address.as_str()), "{address}");
+            .find(|line| line.trim_start().starts_with("interface:"))
+        else {
+            return;
+        };
+        let interface = line.split(':').nth(1).unwrap().trim();
+        assert_eq!(facts().networking.primary.as_deref(), Some(interface));
+    }
+
+    #[test]
+    fn the_primary_interface_is_as_ifconfig_describes_it() {
+        let networking = facts().networking;
+        let primary = networking.primary.unwrap();
+        let described = said("ifconfig", &[&primary]).unwrap();
+        let known_by = networking.known_by;
+        if let Some(ip) = known_by.ip {
+            assert!(
+                described.contains(&format!("inet {ip} ")),
+                "{ip} in {described}"
+            );
+        }
+        if let Some(mac) = known_by.mac {
+            assert!(
+                described.contains(&format!("ether {mac}")),
+                "{mac} in {described}"
+            );
+        }
+        if let Some(mtu) = known_by.mtu {
+            assert!(
+                described.contains(&format!("mtu {mtu}")),
+                "{mtu} in {described}"
+            );
         }
     }
 }
@@ -305,6 +374,15 @@ mod windows {
         services.sort();
         assert_eq!(services, expected);
         assert!(services.contains(&"eventlog".to_string()));
+    }
+
+    #[test]
+    fn the_primary_interfaces_address_is_one_ipconfig_lists() {
+        let known_by = facts().networking.known_by;
+        let listed = said("ipconfig", &[]).unwrap();
+        if let Some(ip) = known_by.ip {
+            assert!(listed.contains(&ip), "{ip} in {listed}");
+        }
     }
 
     #[test]

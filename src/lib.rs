@@ -24,8 +24,6 @@ mod macos;
 #[cfg(target_os = "netbsd")]
 mod netbsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-mod privacy_addresses;
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod sysctl;
 #[cfg(unix)]
 mod unix;
@@ -48,7 +46,7 @@ use std::fmt;
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
-pub use networking::{Interface, Networking, short_name};
+pub use networking::{Binding, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
 
 /// Why facts couldn't be gathered.
@@ -67,8 +65,7 @@ impl std::error::Error for Error {}
 ///
 /// Where this differs from facter:
 /// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
-/// - `networking.interfaces` is a list, as an interface's name can have dots in
-///   it, and `networking.addresses` lists every address.
+/// - `networking.dhcp` is left out, as finding it means running a program.
 /// - Sizes are in bytes only.
 /// - `services` lists what's installed, which facter has no fact for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -205,13 +202,14 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         .map_err(|error| errors.push(Error(format!("listing the interfaces: {error}"))))
         .ok();
     let interfaces: Option<Vec<networking::Listed<'_>>> = networks.as_ref().map(|networks| {
-        let listed = networks.iter().map(|(name, data)| {
-            let name = name.to_string_lossy().into_owned();
-            (name, data.mac_address(), data.ip_networks())
+        let listed = networks.iter().map(|(name, data)| networking::Listed {
+            name: name.to_string_lossy().into_owned(),
+            mac: data.mac_address(),
+            mtu: data.mtu(),
+            networks: data.ip_networks(),
         });
         listed.collect()
     });
-    let privacy = platform::privacy_addresses(interfaces.as_deref().unwrap_or_default());
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
     let board = Motherboard::new().ok();
@@ -229,7 +227,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
                 total_bytes: system.total_memory(),
             },
         },
-        networking: networking::gather(interfaces, &privacy, hostname, canonical),
+        networking: networking::gather(interfaces, hostname, canonical),
         dmi: Dmi {
             manufacturer: product(sysinfo::Product::vendor_name()),
             product: Product {
@@ -285,7 +283,6 @@ mod tests {
     fn a_host_that_lists_its_interfaces_has_no_errors() {
         let facts = gather_with(Fqdn::Skip).unwrap();
         assert_eq!(facts.errors, []);
-        assert!(facts.networking.addresses.is_some());
         assert!(facts.networking.interfaces.is_some());
     }
 

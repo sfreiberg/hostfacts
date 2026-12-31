@@ -1,7 +1,5 @@
 //! Windows, which records most of this about itself in the registry.
 
-use std::collections::BTreeSet;
-use std::net::Ipv6Addr;
 use std::ptr;
 
 use sysinfo::System;
@@ -11,7 +9,6 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
 
-use crate::networking::Listed;
 use crate::os::{self, Os, Release, Windows};
 use crate::{Processors, said};
 
@@ -261,12 +258,6 @@ fn is_service(kind: u32) -> bool {
     /// `SERVICE_USERSERVICE_INSTANCE`.
     const FOR_ONE_SIGN_IN: u32 = 0x80;
     kind & SERVICE != 0 && kind & FOR_ONE_SIGN_IN == 0
-}
-
-/// Windows marks a privacy address and one it made up to last the same way, so
-/// which are privacy addresses isn't read yet, and none are left out.
-pub(crate) fn privacy_addresses(_interfaces: &[Listed<'_>]) -> BTreeSet<Ipv6Addr> {
-    BTreeSet::new()
 }
 
 #[cfg(test)]

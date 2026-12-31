@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv6Addr};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -7,7 +7,8 @@ use dns_lookup::{AddrInfoHints, getaddrinfo};
 use serde::Serialize;
 use sysinfo::{IpNetwork, MacAddr};
 
-/// The host's names and every address it has.
+/// The host's names, its interfaces, and the addresses it's known by, which are
+/// those of its primary interface.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Networking {
     /// The short name, in lower case.
@@ -18,23 +19,65 @@ pub struct Networking {
     pub fqdn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
-    /// Every address, in order, without the ones that only mean something on the
-    /// host or its own link. Left out if the interfaces couldn't be listed, which
-    /// the facts' `errors` then say.
+    /// The interface the host reaches other networks through.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub addresses: Option<Vec<String>>,
-    /// Each interface that has such an address, by name.
+    pub primary: Option<String>,
+    /// The primary interface's own `ip`, `mac` and the rest, said again here.
+    #[serde(flatten)]
+    pub known_by: KnownBy,
+    /// Every interface by name. Left out if they couldn't be listed, which the
+    /// facts' `errors` then say.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub interfaces: Option<Vec<Interface>>,
+    pub interfaces: Option<BTreeMap<String, Interface>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Interface {
-    pub name: String,
+    /// Each IPv4 address it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bindings: Option<Vec<Binding>>,
+    /// Each IPv6 address it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bindings6: Option<Vec<Binding>>,
+    #[serde(flatten)]
+    pub known_by: KnownBy,
+}
+
+/// The one address of each kind an interface is known by, which is the first
+/// that reaches beyond the host and its own link, and what else it says of
+/// itself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct KnownBy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip6: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
-    /// Each address with the size of its network, such as `192.168.0.5/24`.
-    pub addresses: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub netmask: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub netmask6: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network6: Option<String>,
+    /// How far `ip6` reaches: `global`, `site`, `link` or `host`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope6: Option<String>,
+}
+
+/// An address with the network it's in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Binding {
+    pub address: String,
+    pub netmask: String,
+    pub network: String,
+    /// How far an IPv6 address reaches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope6: Option<String>,
 }
 
 /// How long the resolver gets before the host is left with its short name.
@@ -71,25 +114,42 @@ pub(crate) fn canonical_name(hostname: &str) -> Option<String> {
     receiver.recv_timeout(FQDN_LOOKUP_LIMIT).ok().flatten()
 }
 
-/// An interface as the system lists it: its name, its hardware address and each
-/// address it has.
-pub(crate) type Listed<'a> = (String, MacAddr, &'a [IpNetwork]);
+/// An interface as the system lists it.
+pub(crate) struct Listed<'a> {
+    pub(crate) name: String,
+    pub(crate) mac: MacAddr,
+    pub(crate) mtu: u64,
+    pub(crate) networks: &'a [IpNetwork],
+}
 
 pub(crate) fn gather(
     interfaces: Option<Vec<Listed<'_>>>,
-    privacy: &BTreeSet<Ipv6Addr>,
     hostname: Option<&str>,
     canonical: Option<&str>,
 ) -> Networking {
-    let (addresses, interfaces) = interfaces
-        .map(|interfaces| addresses(interfaces.into_iter(), privacy))
-        .unzip();
     let (hostname, fqdn, domain) = names(hostname, canonical);
+    let interfaces = interfaces.map(described);
+    let primary = interfaces.as_ref().and_then(|interfaces| {
+        // Documentation addresses, which are routed like any other and never
+        // answer. Nothing is sent to them.
+        let routes = [
+            route_source(SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 9))),
+            route_source(SocketAddr::from((
+                Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
+                9,
+            ))),
+        ];
+        primary(interfaces, &routes)
+    });
+    let known_by = primary
+        .as_ref()
+        .and_then(|primary| Some(interfaces.as_ref()?.get(primary)?.known_by.clone()));
     Networking {
         hostname,
         fqdn,
         domain,
-        addresses,
+        primary,
+        known_by: known_by.unwrap_or_default(),
         interfaces,
     }
 }
@@ -122,48 +182,147 @@ fn names(
     (short, fqdn, domain)
 }
 
-/// Loopback is the same everywhere. Link-local addresses are plentiful and can change
-/// with each reboot or VPN connection, and privacy addresses are replaced about daily, so
-/// whoever keeps a history would record every change.
-fn lasting(address: IpAddr, privacy: &BTreeSet<Ipv6Addr>) -> bool {
-    let passing = match address {
-        IpAddr::V4(address) => address.is_link_local(),
-        IpAddr::V6(address) => address.is_unicast_link_local() || privacy.contains(&address),
+/// The address the host would send from to reach another, which the system
+/// works out from its routes when a socket is pointed there. Nothing is sent.
+fn route_source(target: SocketAddr) -> Option<IpAddr> {
+    let any: SocketAddr = match target {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
-    !address.is_loopback() && !passing
+    let socket = UdpSocket::bind(any).ok()?;
+    socket.connect(target).ok()?;
+    let source = socket.local_addr().ok()?.ip();
+    (!source.is_unspecified()).then_some(source)
 }
 
-/// Every address this host has, and where each one is. Addresses that only mean
-/// something on the host or its own link, or that won't last, are left out, along with any interface
-/// that has nothing else.
-fn addresses<'a>(
-    interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
-    privacy: &BTreeSet<Ipv6Addr>,
-) -> (Vec<String>, Vec<Interface>) {
-    let mut addresses = BTreeSet::new();
-    let mut described = BTreeMap::new();
-    for (name, mac, networks) in interfaces {
-        let networks: BTreeSet<String> = networks
+/// The interface whose address the host sends from, by IPv4 if it has a route
+/// and by IPv6 if not. A host with no way out is known by its first interface
+/// with an address that reaches beyond itself, as facter has it.
+fn primary(interfaces: &BTreeMap<String, Interface>, routes: &[Option<IpAddr>]) -> Option<String> {
+    let has = |interface: &Interface, address: &str| {
+        let bindings = [&interface.bindings, &interface.bindings6];
+        let mut all = bindings.into_iter().flatten().flatten();
+        all.any(|binding| binding.address == address)
+    };
+    let routed = routes.iter().flatten().find_map(|source| {
+        let source = source.to_string();
+        let found = interfaces
             .iter()
-            .filter(|network| lasting(network.addr, privacy))
-            .inspect(|network| {
-                addresses.insert(network.addr.to_string());
-            })
-            .map(ToString::to_string)
-            .collect();
-        if !networks.is_empty() {
-            let interface = Interface {
-                name: name.clone(),
-                mac: (!mac.is_unspecified()).then(|| mac.to_string()),
-                addresses: networks.into_iter().collect(),
-            };
-            described.insert(name, interface);
+            .find(|(_, interface)| has(interface, &source));
+        found.map(|(name, _)| name.clone())
+    });
+    let reaches = |interface: &Interface| {
+        let bindings = [&interface.bindings, &interface.bindings6];
+        let mut all = bindings.into_iter().flatten().flatten();
+        all.any(|binding| !stays_near(&binding.address))
+    };
+    let first = || interfaces.iter().find(|(_, interface)| reaches(interface));
+    routed.or_else(|| first().map(|(name, _)| name.clone()))
+}
+
+/// Every interface with its addresses, and the one of each kind it's known by.
+fn described(interfaces: Vec<Listed<'_>>) -> BTreeMap<String, Interface> {
+    let described = interfaces.into_iter().map(|listed| {
+        let mut version_four = Vec::new();
+        let mut version_six = Vec::new();
+        // The system lists them in no order, and one that changed between runs
+        // would look like a change to the host.
+        let mut networks: Vec<&IpNetwork> = listed.networks.iter().collect();
+        networks.sort_by_key(|network| (network.addr, network.prefix));
+        for network in networks {
+            match network.addr {
+                IpAddr::V4(address) => version_four.push(binding4(address, network.prefix)),
+                IpAddr::V6(address) => version_six.push(binding6(address, network.prefix)),
+            }
         }
+        let four = known_by(&version_four);
+        let six = known_by(&version_six);
+        let interface = Interface {
+            known_by: KnownBy {
+                ip: four.map(|binding| binding.address.clone()),
+                netmask: four.map(|binding| binding.netmask.clone()),
+                network: four.map(|binding| binding.network.clone()),
+                ip6: six.map(|binding| binding.address.clone()),
+                netmask6: six.map(|binding| binding.netmask.clone()),
+                network6: six.map(|binding| binding.network.clone()),
+                scope6: six.and_then(|binding| binding.scope6.clone()),
+                mac: (!listed.mac.is_unspecified()).then(|| listed.mac.to_string()),
+                mtu: (listed.mtu > 0).then_some(listed.mtu),
+            },
+            bindings: (!version_four.is_empty()).then_some(version_four),
+            bindings6: (!version_six.is_empty()).then_some(version_six),
+        };
+        (listed.name, interface)
+    });
+    described.collect()
+}
+
+/// The first address that reaches beyond the host and its link, or the first of
+/// any if none does.
+fn known_by(bindings: &[Binding]) -> Option<&Binding> {
+    let reaching = bindings
+        .iter()
+        .find(|binding| !stays_near(&binding.address));
+    reaching.or_else(|| bindings.first())
+}
+
+/// Whether an address only means something on the host, on its own link or
+/// within its own site, which facter passes over when it has another.
+fn stays_near(address: &str) -> bool {
+    match address.parse() {
+        Ok(IpAddr::V4(address)) => address.is_loopback() || address.is_link_local(),
+        Ok(IpAddr::V6(address)) => {
+            address.is_loopback() || address.is_unicast_link_local() || address.is_unique_local()
+        }
+        Err(_) => true,
     }
-    (
-        addresses.into_iter().collect(),
-        described.into_values().collect(),
-    )
+}
+
+fn binding4(address: Ipv4Addr, prefix: u8) -> Binding {
+    let mask = u32::MAX
+        .checked_shl(32 - u32::from(prefix.min(32)))
+        .unwrap_or(0);
+    Binding {
+        address: address.to_string(),
+        netmask: Ipv4Addr::from(mask).to_string(),
+        network: Ipv4Addr::from(u32::from(address) & mask).to_string(),
+        scope6: None,
+    }
+}
+
+fn binding6(address: Ipv6Addr, prefix: u8) -> Binding {
+    let mask = u128::MAX
+        .checked_shl(128 - u32::from(prefix.min(128)))
+        .unwrap_or(0);
+    Binding {
+        address: address.to_string(),
+        netmask: Ipv6Addr::from(mask).to_string(),
+        network: Ipv6Addr::from(u128::from(address) & mask).to_string(),
+        scope6: Some(scope(address)),
+    }
+}
+
+/// How far an address reaches, as facter says it.
+fn scope(address: Ipv6Addr) -> String {
+    let segments = address.segments();
+    let reach = if address.is_unicast_link_local() {
+        "link"
+    } else if segments[0] & 0xffc0 == 0xfec0 {
+        "site"
+    } else if address.is_loopback() {
+        "host"
+    } else {
+        "global"
+    };
+    // An IPv4 address written as an IPv6 one, which nothing makes any more.
+    let compatible = segments[..6].iter().all(|segment| *segment == 0)
+        && !address.is_loopback()
+        && !address.is_unspecified();
+    if compatible {
+        format!("compat,{reach}")
+    } else {
+        reach.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -231,108 +390,217 @@ mod tests {
         }
     }
 
-    fn interface(name: &str, mac: Option<&str>, addresses: &[&str]) -> Interface {
-        Interface {
+    fn listed<'a>(name: &str, mac: Option<&str>, networks: &'a [IpNetwork]) -> Listed<'a> {
+        Listed {
             name: name.to_string(),
-            mac: mac.map(String::from),
-            addresses: addresses
-                .iter()
-                .map(|address| (*address).to_string())
-                .collect(),
+            mac: mac.map_or(MacAddr::UNSPECIFIED, |mac| mac.parse().unwrap()),
+            mtu: 1500,
+            networks,
+        }
+    }
+
+    fn binding(address: &str, netmask: &str, network: &str, scope6: Option<&str>) -> Binding {
+        Binding {
+            address: address.to_string(),
+            netmask: netmask.to_string(),
+            network: network.to_string(),
+            scope6: scope6.map(String::from),
         }
     }
 
     #[test]
-    fn lists_every_address_and_where_it_is() {
-        let mac: MacAddr = "aa:bb:cc:dd:ee:ff".parse().unwrap();
-        let wired = [network("192.168.0.5/24"), network("fd00::5/64")];
-        let wifi = [network("10.0.0.9/16")];
-        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
-            ("wifi0".to_string(), MacAddr::UNSPECIFIED, &wifi),
-            ("eth0".to_string(), mac, &wired),
+    fn an_interface_lists_each_address_with_its_network() {
+        let wired = [
+            network("192.168.0.5/24"),
+            network("fe80::1/64"),
+            network("2001:db8:1:2::5/64"),
         ];
+        let interfaces = described(vec![listed("eth0", Some("aa:bb:cc:dd:ee:ff"), &wired)]);
+        let eth0 = &interfaces["eth0"];
 
-        let (addresses, interfaces) = addresses(interfaces.into_iter(), &BTreeSet::new());
-
-        assert_eq!(addresses, ["10.0.0.9", "192.168.0.5", "fd00::5"]);
         assert_eq!(
-            interfaces,
-            [
-                interface(
-                    "eth0",
-                    Some("aa:bb:cc:dd:ee:ff"),
-                    &["192.168.0.5/24", "fd00::5/64"]
+            eth0.bindings,
+            Some(vec![binding(
+                "192.168.0.5",
+                "255.255.255.0",
+                "192.168.0.0",
+                None
+            )])
+        );
+        assert_eq!(
+            eth0.bindings6,
+            Some(vec![
+                binding(
+                    "2001:db8:1:2::5",
+                    "ffff:ffff:ffff:ffff::",
+                    "2001:db8:1:2::",
+                    Some("global")
                 ),
-                interface("wifi0", None, &["10.0.0.9/16"]),
-            ]
+                binding("fe80::1", "ffff:ffff:ffff:ffff::", "fe80::", Some("link")),
+            ])
+        );
+        // They're in order, and it's known by the ones that reach furthest.
+        let known_by = &eth0.known_by;
+        assert_eq!(known_by.ip.as_deref(), Some("192.168.0.5"));
+        assert_eq!(known_by.netmask.as_deref(), Some("255.255.255.0"));
+        assert_eq!(known_by.network.as_deref(), Some("192.168.0.0"));
+        assert_eq!(known_by.ip6.as_deref(), Some("2001:db8:1:2::5"));
+        assert_eq!(known_by.network6.as_deref(), Some("2001:db8:1:2::"));
+        assert_eq!(known_by.scope6.as_deref(), Some("global"));
+        assert_eq!(known_by.mac.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+        assert_eq!(known_by.mtu, Some(1500));
+    }
+
+    #[test]
+    fn an_interface_with_only_near_addresses_is_known_by_its_first() {
+        let loopback = [network("127.0.0.1/8"), network("::1/128")];
+        let interfaces = described(vec![listed("lo", None, &loopback)]);
+        let lo = &interfaces["lo"];
+
+        assert_eq!(lo.known_by.ip.as_deref(), Some("127.0.0.1"));
+        assert_eq!(lo.known_by.netmask.as_deref(), Some("255.0.0.0"));
+        assert_eq!(lo.known_by.ip6.as_deref(), Some("::1"));
+        assert_eq!(lo.known_by.scope6.as_deref(), Some("host"));
+        assert_eq!(lo.known_by.mac, None);
+    }
+
+    #[test]
+    fn an_interface_with_no_address_has_no_bindings() {
+        let interfaces = described(vec![listed("eth1", Some("aa:bb:cc:dd:ee:01"), &[])]);
+        let eth1 = &interfaces["eth1"];
+        assert_eq!((&eth1.bindings, &eth1.bindings6), (&None, &None));
+        assert_eq!(eth1.known_by.ip, None);
+        assert_eq!(eth1.known_by.mac.as_deref(), Some("aa:bb:cc:dd:ee:01"));
+    }
+
+    #[test]
+    fn networks_are_worked_out_from_any_prefix() {
+        let whole = binding4("10.1.2.3".parse().unwrap(), 32);
+        assert_eq!(
+            (whole.netmask.as_str(), whole.network.as_str()),
+            ("255.255.255.255", "10.1.2.3")
+        );
+        let none = binding4("10.1.2.3".parse().unwrap(), 0);
+        assert_eq!(
+            (none.netmask.as_str(), none.network.as_str()),
+            ("0.0.0.0", "0.0.0.0")
+        );
+        let odd = binding4("10.1.2.3".parse().unwrap(), 20);
+        assert_eq!(
+            (odd.netmask.as_str(), odd.network.as_str()),
+            ("255.255.240.0", "10.1.0.0")
+        );
+        let six = binding6("2001:db8::1".parse().unwrap(), 128);
+        assert_eq!(six.network, "2001:db8::1");
+        assert_eq!(binding6("2001:db8::1".parse().unwrap(), 0).netmask, "::");
+    }
+
+    #[test]
+    fn how_far_an_address_reaches_is_said_as_facter_says_it() {
+        let of = |address: &str| scope(address.parse().unwrap());
+        assert_eq!(of("fe80::1"), "link");
+        assert_eq!(of("fec0::1"), "site");
+        assert_eq!(of("::1"), "host");
+        assert_eq!(of("2001:db8::1"), "global");
+        assert_eq!(of("fd00::1"), "global");
+        assert_eq!(of("::192.168.0.1"), "compat,global");
+    }
+
+    fn two_interfaces() -> BTreeMap<String, Interface> {
+        let loopback = [network("127.0.0.1/8")];
+        let wired = [network("192.168.0.5/24"), network("2001:db8::5/64")];
+        let tunnel = [network("10.8.0.2/24")];
+        described(vec![
+            listed("lo", None, &loopback),
+            listed("eth0", None, &wired),
+            listed("tun0", None, &tunnel),
+        ])
+    }
+
+    #[test]
+    fn the_primary_interface_is_the_one_the_host_sends_from() {
+        let interfaces = two_interfaces();
+        let from = |address: &str| Some(address.parse::<IpAddr>().unwrap());
+
+        // The tunnel has the way out, though it comes later by name.
+        assert_eq!(
+            primary(&interfaces, &[from("10.8.0.2"), None]).as_deref(),
+            Some("tun0")
+        );
+        // IPv4 is asked first.
+        let both = [from("192.168.0.5"), from("2001:db8::5")];
+        assert_eq!(primary(&interfaces, &both).as_deref(), Some("eth0"));
+        // Only IPv6 has a way out.
+        assert_eq!(
+            primary(&interfaces, &[None, from("2001:db8::5")]).as_deref(),
+            Some("eth0")
         );
     }
 
     #[test]
-    fn loopback_and_interfaces_with_no_address_are_left_out() {
-        let loopback = [network("127.0.0.1/8"), network("::1/128")];
-        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
-            ("lo".to_string(), MacAddr::UNSPECIFIED, &loopback),
-            ("eth1".to_string(), MacAddr::UNSPECIFIED, &[]),
-        ];
+    fn a_host_with_no_way_out_is_known_by_its_first_interface_that_reaches() {
+        let interfaces = two_interfaces();
+        assert_eq!(primary(&interfaces, &[None, None]).as_deref(), Some("eth0"));
+        // An address no interface has is no help.
+        let elsewhere = [Some("203.0.113.9".parse().unwrap())];
+        assert_eq!(primary(&interfaces, &elsewhere).as_deref(), Some("eth0"));
 
-        let (addresses, interfaces) = addresses(interfaces.into_iter(), &BTreeSet::new());
-
-        assert!(addresses.is_empty());
-        assert!(interfaces.is_empty());
+        let loopback = [network("127.0.0.1/8")];
+        let only_loopback = described(vec![listed("lo", None, &loopback)]);
+        assert_eq!(primary(&only_loopback, &[None, None]), None);
+        assert_eq!(primary(&BTreeMap::new(), &[None, None]), None);
     }
 
     #[test]
-    fn link_local_addresses_are_left_out() {
-        let tunnel = [network("fe80::1/64"), network("169.254.3.4/16")];
-        let wired = [network("fe80::2/64"), network("192.168.0.5/24")];
-        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
-            ("utun0".to_string(), MacAddr::UNSPECIFIED, &tunnel),
-            ("eth0".to_string(), MacAddr::UNSPECIFIED, &wired),
-        ];
+    fn the_host_is_known_by_its_primary_interfaces_addresses() {
+        let wired = [network("192.168.0.5/24")];
+        let interfaces = vec![listed("eth0", Some("aa:bb:cc:dd:ee:ff"), &wired)];
+        let networking = gather(Some(interfaces), Some("web-1"), None);
 
-        let (addresses, interfaces) = addresses(interfaces.into_iter(), &BTreeSet::new());
-
-        assert_eq!(addresses, ["192.168.0.5"]);
-        assert_eq!(interfaces, [interface("eth0", None, &["192.168.0.5/24"])]);
+        // Whatever this host's own routes are, there's only one to choose.
+        assert_eq!(networking.primary.as_deref(), Some("eth0"));
+        assert_eq!(networking.known_by.ip.as_deref(), Some("192.168.0.5"));
+        assert_eq!(
+            networking.known_by.mac.as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(
+            networking.known_by,
+            networking.interfaces.unwrap()["eth0"].known_by
+        );
     }
 
     #[test]
-    fn an_address_on_two_interfaces_is_listed_once() {
-        let shared = [network("10.0.0.1/24")];
-        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
-            ("eth0".to_string(), MacAddr::UNSPECIFIED, &shared),
-            ("eth1".to_string(), MacAddr::UNSPECIFIED, &shared),
-        ];
-
-        let (addresses, _) = addresses(interfaces.into_iter(), &BTreeSet::new());
-
-        assert_eq!(addresses, ["10.0.0.1"]);
-    }
-
-    #[test]
-    fn privacy_addresses_are_left_out() {
-        let wired = [network("2001:db8::1/64"), network("2001:db8::abcd/64")];
-        let interfaces: [(String, MacAddr, &[IpNetwork]); 1] =
-            [("eth0".to_string(), MacAddr::UNSPECIFIED, &wired)];
-        let privacy = BTreeSet::from(["2001:db8::abcd".parse().unwrap()]);
-
-        let (addresses, interfaces) = addresses(interfaces.into_iter(), &privacy);
-
-        assert_eq!(addresses, ["2001:db8::1"]);
-        assert_eq!(interfaces, [interface("eth0", None, &["2001:db8::1/64"])]);
-    }
-
-    #[test]
-    fn a_host_whose_interfaces_could_not_be_listed_has_neither() {
-        let networking = gather(None, &BTreeSet::new(), Some("web-1"), None);
-        assert_eq!(networking.addresses, None);
+    fn a_host_whose_interfaces_could_not_be_listed_has_none() {
+        let networking = gather(None, Some("web-1"), None);
         assert_eq!(networking.interfaces, None);
+        assert_eq!(networking.primary, None);
+        assert_eq!(networking.known_by, KnownBy::default());
         assert_eq!(networking.hostname.as_deref(), Some("web-1"));
 
         // One that has none says so.
-        let networking = gather(Some(Vec::new()), &BTreeSet::new(), Some("web-1"), None);
-        assert_eq!(networking.addresses, Some(Vec::new()));
-        assert_eq!(networking.interfaces, Some(Vec::new()));
+        let networking = gather(Some(Vec::new()), Some("web-1"), None);
+        assert_eq!(networking.interfaces, Some(BTreeMap::new()));
+    }
+
+    #[test]
+    fn the_primary_interfaces_values_are_written_beside_the_names() {
+        let wired = [network("192.168.0.5/24")];
+        let networking = gather(
+            Some(vec![listed("eth0", None, &wired)]),
+            Some("web-1"),
+            None,
+        );
+        let written = serde_json::to_value(networking).unwrap();
+
+        assert_eq!(written["ip"], "192.168.0.5");
+        assert_eq!(written["primary"], "eth0");
+        assert_eq!(written["interfaces"]["eth0"]["ip"], "192.168.0.5");
+        assert_eq!(
+            written["interfaces"]["eth0"]["bindings"][0]["netmask"],
+            "255.255.255.0"
+        );
+        assert!(written.get("known_by").is_none());
+        assert!(written.get("ip6").is_none());
     }
 }

@@ -22,9 +22,8 @@ println!("{} {}", facts.kernel, facts.os.architecture.unwrap_or_default());
 `Facts` implements `serde::Serialize`, so it can be written out as JSON or
 anything else serde supports.
 
-If the interfaces can't be listed, `networking.addresses` and
-`networking.interfaces` are left out and `facts.errors` says why. A host that
-has none gets empty lists.
+If the interfaces can't be listed, `networking.interfaces` and the primary
+interface's facts are left out, and `facts.errors` says why.
 
 `gather()` asks the resolver for the host's fully qualified name, which can take
 up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
@@ -45,14 +44,13 @@ cargo run --example facts
   and NetBSD reports none of the three.
 - Nothing is run to find a fact. Where facter runs `lscpu` or `lsb_release`,
   hostfacts reads the files those read, so `os.distro` comes from `os-release`.
-- `networking.interfaces` is a list, because interface names can contain dots.
-  `networking.addresses` lists every address the host has.
-- IPv6 privacy addresses (the ones `ifconfig` and `ip` mark temporary) are left
-  out on Linux, macOS and FreeBSD, as they're replaced about daily. Windows and NetBSD still list them.
+- An interface's addresses are listed in order, so two runs agree. facter
+  lists them as the system does.
+- `networking.dhcp` is left out, as finding the DHCP server means running a
+  program or reading a client's own lease files.
+- The primary interface is the one the system would send from to reach another
+  network, which it works out from its routes. facter reads the default route.
 - Sizes are given in bytes only.
-
-A privacy address that expires in the instant between listing the addresses
-and checking them can be listed for that one run.
 - `services` lists the installed Windows services. facter has no such fact.
 
 ## License

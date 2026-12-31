@@ -1,12 +1,8 @@
 //! NetBSD.
 
-use std::collections::BTreeSet;
-use std::net::Ipv6Addr;
-
 use sysinfo::System;
 
 use crate::Processors;
-use crate::networking::Listed;
 use crate::os::Os;
 use crate::unix::Topology;
 
@@ -30,11 +26,6 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
 /// The kernel knows which socket and core each processor is in, and doesn't say.
 pub(crate) fn processors(system: &System) -> Processors {
     crate::unix::processors(system, Topology::default())
-}
-
-/// Which addresses are privacy addresses isn't read yet, so none are left out.
-pub(crate) fn privacy_addresses(_interfaces: &[Listed<'_>]) -> BTreeSet<Ipv6Addr> {
-    BTreeSet::new()
 }
 
 #[cfg(test)]

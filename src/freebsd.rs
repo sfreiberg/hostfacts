@@ -6,7 +6,6 @@ use crate::Processors;
 use crate::os::Os;
 use crate::unix::Topology;
 
-pub(crate) use crate::privacy_addresses::among as privacy_addresses;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "FreeBSD";
