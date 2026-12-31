@@ -32,7 +32,7 @@ use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
 pub use networking::{Interface, Networking, short_name};
-pub use os::{Distro, Macosx, Os, Release, Windows};
+pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
 
 /// Why the facts couldn't be gathered.
 #[derive(Debug)]
@@ -51,7 +51,7 @@ impl std::error::Error for Error {}
 /// Where this differs from facter:
 /// - `os.architecture` is spelled one way on every system, `x86_64` or `arm64`.
 /// - `processors.models` names each model once, not once for each processor, and
-///   `processors.physical_cores` counts the cores of every processor together.
+///   `processors.physicalcount` is the number of sockets on a Mac too.
 /// - `networking.interfaces` is a list, as an interface's name can have dots in
 ///   it, and `networking.addresses` lists every address.
 /// - Sizes are in bytes only.
@@ -85,9 +85,24 @@ pub struct Facts {
 pub struct Processors {
     /// How many the system schedules on, which counts each thread of a core.
     pub count: usize,
+    /// How many processors are fitted, each in its own socket.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub physical_cores: Option<usize>,
+    pub physicalcount: Option<usize>,
+    /// The cores of one processor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cores: Option<usize>,
+    /// The threads of one core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threads: Option<usize>,
     pub models: Vec<String>,
+}
+
+/// How a host's processors are made up, where the system says.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Topology {
+    pub(crate) physicalcount: Option<usize>,
+    pub(crate) cores: Option<usize>,
+    pub(crate) threads: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -150,6 +165,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
     let board = Motherboard::new().ok();
+    let topology = platform::topology();
 
     Ok(Facts {
         kernel: platform::KERNEL,
@@ -159,7 +175,9 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         kernelversion,
         processors: Processors {
             count: system.cpus().len(),
-            physical_cores: System::physical_core_count().ok(),
+            physicalcount: topology.physicalcount,
+            cores: topology.cores,
+            threads: topology.threads,
             models: distinct(platform::processor_models(&system)),
         },
         memory: Memory {

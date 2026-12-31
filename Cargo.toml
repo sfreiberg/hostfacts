@@ -14,6 +14,10 @@ dns-lookup = "4"
 serde = { version = "1", features = ["derive"] }
 sysinfo = { version = "0.40.1", default-features = false, features = ["network", "system"] }
 
+# What the kernel says of its processors and its build.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 # What Windows records about itself, its processor and its services.
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101"

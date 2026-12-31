@@ -51,6 +51,12 @@ impl Release {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Distro {
+    /// The distribution, such as `Ubuntu`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its version with each number apart, so Ubuntu's `24.04` is 24 and 04.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<Release>,
     /// What it calls itself in full, such as `Ubuntu 24.04.1 LTS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -61,8 +67,21 @@ pub struct Distro {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Macosx {
     pub product: String,
+    /// Such as `25G83`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<Release>,
+    pub build: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<MacVersion>,
+}
+
+/// A version of macOS, such as 26.6.2.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MacVersion {
+    pub full: String,
+    pub major: String,
+    pub minor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

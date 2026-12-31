@@ -96,6 +96,11 @@ pub(crate) fn services() -> Option<Vec<String>> {
     Some(names)
 }
 
+/// How its processors are made up isn't read yet.
+pub(crate) fn topology() -> crate::Topology {
+    crate::Topology::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

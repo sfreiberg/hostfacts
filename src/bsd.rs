@@ -23,3 +23,8 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
         windows: None,
     }
 }
+
+/// facter has no sockets, cores or threads for the BSDs either.
+pub(crate) fn topology() -> crate::Topology {
+    crate::Topology::default()
+}

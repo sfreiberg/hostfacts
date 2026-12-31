@@ -1,5 +1,8 @@
 //! Linux, which says what distribution it is in its `os-release` file.
 
+use std::collections::BTreeSet;
+
+use crate::Topology;
 use crate::os::{Distro, Os, Release};
 
 pub(crate) use crate::unix::{kernel_release, processor_models, services};
@@ -12,6 +15,39 @@ pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
         .find_map(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
     linux(&described, Some(crate::unix::architecture()))
+}
+
+/// Each processor the system schedules on says which socket and which core it's
+/// in, which is where `lscpu` reads them from too.
+pub(crate) fn topology() -> Topology {
+    let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") else {
+        return Topology::default();
+    };
+    let placed: Vec<(String, String)> = entries
+        .filter_map(|entry| {
+            let topology = entry.ok()?.path().join("topology");
+            let read = |name: &str| std::fs::read_to_string(topology.join(name)).ok();
+            let socket = read("physical_package_id")?;
+            let core = read("core_id")?;
+            Some((socket.trim().to_string(), core.trim().to_string()))
+        })
+        .collect();
+    counted(&placed)
+}
+
+/// Sockets, the cores of each and the threads of each core, from the socket and
+/// core every processor is in.
+fn counted(placed: &[(String, String)]) -> Topology {
+    let sockets: BTreeSet<&String> = placed.iter().map(|(socket, _)| socket).collect();
+    let cores: BTreeSet<&(String, String)> = placed.iter().collect();
+    if sockets.is_empty() {
+        return Topology::default();
+    }
+    Topology {
+        physicalcount: Some(sockets.len()),
+        cores: Some(cores.len() / sockets.len()),
+        threads: Some(placed.len() / cores.len()),
+    }
 }
 
 /// Ubuntu's `24.04` is one number, as facter has it.
@@ -40,22 +76,26 @@ fn linux(os_release: &str, architecture: Option<String>) -> Os {
         id.as_deref().map(capitalized)
     });
     let ubuntu = id.as_deref() == Some("ubuntu");
-    let release = field("VERSION_ID").and_then(|version| {
+    let version = field("VERSION_ID");
+    let release = version.clone().and_then(|version| {
         if ubuntu {
             Some(whole(&version))
         } else {
             Release::of(&version)
         }
     });
+    let distro = Distro {
+        id: name.clone(),
+        release: version.as_deref().and_then(Release::of),
+        description: field("PRETTY_NAME"),
+        codename: field("VERSION_CODENAME"),
+    };
     Os {
         name: name.unwrap_or_else(|| "Linux".to_string()),
         family: family.unwrap_or_else(|| "Linux".to_string()),
         release,
         architecture,
-        distro: Some(Distro {
-            description: field("PRETTY_NAME"),
-            codename: field("VERSION_CODENAME"),
-        }),
+        distro: Some(distro),
         macosx: None,
         windows: None,
     }
@@ -165,6 +205,42 @@ mod tests {
         let distro = os.distro.unwrap();
         assert_eq!(distro.description.as_deref(), Some("Ubuntu 24.04.1 LTS"));
         assert_eq!(distro.codename.as_deref(), Some("noble"));
+        assert_eq!(distro.id.as_deref(), Some("Ubuntu"));
+        assert_eq!(distro.release, release("24.04", "24", Some("04")));
+    }
+
+    fn placed(processors: &[(&str, &str)]) -> Vec<(String, String)> {
+        let owned = |(socket, core): &(&str, &str)| ((*socket).to_string(), (*core).to_string());
+        processors.iter().map(owned).collect()
+    }
+
+    #[test]
+    fn sockets_cores_and_threads_are_counted_from_where_each_processor_is() {
+        // Two sockets of two cores, each with two threads.
+        let two_sockets = placed(&[
+            ("0", "0"),
+            ("0", "0"),
+            ("0", "1"),
+            ("0", "1"),
+            ("1", "0"),
+            ("1", "0"),
+            ("1", "1"),
+            ("1", "1"),
+        ]);
+        let topology = counted(&two_sockets);
+        assert_eq!(topology.physicalcount, Some(2));
+        assert_eq!(topology.cores, Some(2));
+        assert_eq!(topology.threads, Some(2));
+
+        // A small virtual host: one socket, four cores, no second threads.
+        let small = placed(&[("0", "0"), ("0", "1"), ("0", "2"), ("0", "3")]);
+        let topology = counted(&small);
+        assert_eq!(
+            (topology.physicalcount, topology.cores, topology.threads),
+            (Some(1), Some(4), Some(1))
+        );
+
+        assert_eq!(counted(&[]), Topology::default());
     }
 
     #[test]
