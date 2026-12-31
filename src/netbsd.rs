@@ -31,8 +31,8 @@ pub(crate) fn processors(system: &System) -> Processors {
     crate::unix::processors(system, Topology::default())
 }
 
-/// Which addresses are temporary isn't read yet, so none are left out.
-pub(crate) fn temporary_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+/// Which addresses are privacy addresses isn't read yet, so none are left out.
+pub(crate) fn privacy_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
     BTreeSet::new()
 }
 

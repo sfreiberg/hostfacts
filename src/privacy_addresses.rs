@@ -1,17 +1,18 @@
-//! Which IPv6 addresses are temporary ones, on a Mac and on FreeBSD. They're made
-//! up for privacy and replaced about daily, so they say nothing lasting of a host.
+//! Which IPv6 addresses are privacy addresses, on a Mac and on FreeBSD, where the
+//! kernel calls them temporary. They're made up and replaced about daily, so they
+//! say nothing lasting of a host.
 
 use std::collections::BTreeSet;
 use std::net::Ipv6Addr;
 
-/// The temporary ones among each interface's addresses.
-pub(crate) fn addresses(interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+/// The privacy addresses among each interface's addresses.
+pub(crate) fn among(interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
     // SAFETY: a socket is asked for and nothing else. It's closed below.
     let socket = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0) };
     if socket < 0 {
         return BTreeSet::new();
     }
-    let temporary = interfaces
+    let privacy = interfaces
         .iter()
         .flat_map(|(name, addresses)| addresses.iter().map(move |address| (*name, *address)))
         .filter(|(name, address)| {
@@ -21,7 +22,7 @@ pub(crate) fn addresses(interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Ad
         .collect();
     // SAFETY: it's the socket opened above, and it isn't used again.
     unsafe { libc::close(socket) };
-    temporary
+    privacy
 }
 
 /// Asks the kernel for an address's flags, as `ifconfig` does. It has none for an
@@ -72,7 +73,7 @@ mod tests {
         // Loopback's own address is always there, and it isn't temporary.
         let loopback = asked("lo0", Ipv6Addr::LOCALHOST).unwrap();
         assert_eq!(loopback & libc::IN6_IFF_TEMPORARY, 0);
-        assert!(addresses(&[("lo0", vec![Ipv6Addr::LOCALHOST])]).is_empty());
+        assert!(among(&[("lo0", vec![Ipv6Addr::LOCALHOST])]).is_empty());
     }
 
     #[test]

@@ -43,8 +43,8 @@ cargo run --example facts
   hostfacts reads the files those read, so `os.distro` comes from `os-release`.
 - `networking.interfaces` is a list, because interface names can contain dots.
   `networking.addresses` lists every address the host has.
-- Temporary IPv6 addresses are left out on Linux, macOS and FreeBSD, as they're
-  replaced about daily. Windows and NetBSD still list them.
+- IPv6 privacy addresses (the ones `ifconfig` and `ip` mark temporary) are left
+  out on Linux, macOS and FreeBSD, as they're replaced about daily. Windows and NetBSD still list them.
 - Sizes are given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 

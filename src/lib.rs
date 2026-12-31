@@ -24,9 +24,9 @@ mod macos;
 #[cfg(target_os = "netbsd")]
 mod netbsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-mod sysctl;
+mod privacy_addresses;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-mod temporary;
+mod sysctl;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -214,7 +214,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             (name.as_str(), addresses.collect())
         })
         .collect();
-    let temporary = platform::temporary_addresses(&version_six);
+    let privacy = platform::privacy_addresses(&version_six);
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
     let board = Motherboard::new().ok();
@@ -232,7 +232,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
                 total_bytes: system.total_memory(),
             },
         },
-        networking: networking::gather(interfaces.into_iter(), &temporary, hostname, canonical),
+        networking: networking::gather(interfaces.into_iter(), &privacy, hostname, canonical),
         dmi: Dmi {
             manufacturer: product(sysinfo::Product::vendor_name()),
             product: Product {

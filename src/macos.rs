@@ -7,7 +7,7 @@ use crate::os::{MacVersion, Macosx, Os, Release};
 use crate::sysctl::{bytes, number};
 use crate::unix::Topology;
 
-pub(crate) use crate::temporary::addresses as temporary_addresses;
+pub(crate) use crate::privacy_addresses::among as privacy_addresses;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "Darwin";

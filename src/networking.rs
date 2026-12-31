@@ -70,11 +70,11 @@ pub(crate) fn canonical_name(hostname: &str) -> Option<String> {
 
 pub(crate) fn gather<'a>(
     interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
-    temporary: &BTreeSet<Ipv6Addr>,
+    privacy: &BTreeSet<Ipv6Addr>,
     hostname: Option<&str>,
     canonical: Option<&str>,
 ) -> Networking {
-    let (addresses, interfaces) = addresses(interfaces, temporary);
+    let (addresses, interfaces) = addresses(interfaces, privacy);
     let (hostname, fqdn, domain) = names(hostname, canonical);
     Networking {
         hostname,
@@ -112,12 +112,12 @@ fn names(
 }
 
 /// Loopback is the same everywhere. Link-local addresses are plentiful and can change
-/// with each reboot or VPN connection, and temporary ones are replaced about daily, so
+/// with each reboot or VPN connection, and privacy addresses are replaced about daily, so
 /// whoever keeps a history would record every change.
-fn lasting(address: IpAddr, temporary: &BTreeSet<Ipv6Addr>) -> bool {
+fn lasting(address: IpAddr, privacy: &BTreeSet<Ipv6Addr>) -> bool {
     let passing = match address {
         IpAddr::V4(address) => address.is_link_local(),
-        IpAddr::V6(address) => address.is_unicast_link_local() || temporary.contains(&address),
+        IpAddr::V6(address) => address.is_unicast_link_local() || privacy.contains(&address),
     };
     !address.is_loopback() && !passing
 }
@@ -127,14 +127,14 @@ fn lasting(address: IpAddr, temporary: &BTreeSet<Ipv6Addr>) -> bool {
 /// that has nothing else.
 fn addresses<'a>(
     interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
-    temporary: &BTreeSet<Ipv6Addr>,
+    privacy: &BTreeSet<Ipv6Addr>,
 ) -> (Vec<String>, Vec<Interface>) {
     let mut addresses = BTreeSet::new();
     let mut described = BTreeMap::new();
     for (name, mac, networks) in interfaces {
         let networks: BTreeSet<String> = networks
             .iter()
-            .filter(|network| lasting(network.addr, temporary))
+            .filter(|network| lasting(network.addr, privacy))
             .inspect(|network| {
                 addresses.insert(network.addr.to_string());
             })
@@ -294,13 +294,13 @@ mod tests {
     }
 
     #[test]
-    fn temporary_addresses_are_left_out() {
+    fn privacy_addresses_are_left_out() {
         let wired = [network("2001:db8::1/64"), network("2001:db8::abcd/64")];
         let interfaces: [(String, MacAddr, &[IpNetwork]); 1] =
             [("eth0".to_string(), MacAddr::UNSPECIFIED, &wired)];
-        let temporary = BTreeSet::from(["2001:db8::abcd".parse().unwrap()]);
+        let privacy = BTreeSet::from(["2001:db8::abcd".parse().unwrap()]);
 
-        let (addresses, interfaces) = addresses(interfaces.into_iter(), &temporary);
+        let (addresses, interfaces) = addresses(interfaces.into_iter(), &privacy);
 
         assert_eq!(addresses, ["2001:db8::1"]);
         assert_eq!(interfaces, [interface("eth0", None, &["2001:db8::1/64"])]);

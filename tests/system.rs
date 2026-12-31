@@ -92,14 +92,14 @@ mod linux {
     }
 
     #[test]
-    fn no_address_is_a_temporary_one() {
+    fn no_address_is_a_privacy_address() {
         let listed = said("ip", &["-6", "-o", "addr", "show", "temporary"]);
-        let temporary: Vec<&str> = listed
+        let privacy: Vec<&str> = listed
             .lines()
             .filter_map(|line| line.split_whitespace().nth(3)?.split('/').next())
             .collect();
         for address in facts().networking.addresses {
-            assert!(!temporary.contains(&address.as_str()), "{address}");
+            assert!(!privacy.contains(&address.as_str()), "{address}");
         }
     }
 }
@@ -136,15 +136,15 @@ mod macos {
     }
 
     #[test]
-    fn no_address_is_a_temporary_one() {
+    fn no_address_is_a_privacy_address() {
         let listed = said("ifconfig", &[]);
-        let temporary: Vec<&str> = listed
+        let privacy: Vec<&str> = listed
             .lines()
             .filter(|line| line.contains("inet6") && line.contains("temporary"))
             .filter_map(|line| line.split_whitespace().nth(1))
             .collect();
         for address in facts().networking.addresses {
-            assert!(!temporary.contains(&address.as_str()), "{address}");
+            assert!(!privacy.contains(&address.as_str()), "{address}");
         }
     }
 }

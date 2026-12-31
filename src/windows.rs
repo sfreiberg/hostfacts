@@ -209,9 +209,9 @@ fn is_service(kind: u32) -> bool {
     kind & SERVICE != 0 && kind & FOR_ONE_SIGN_IN == 0
 }
 
-/// Windows marks a temporary address and one it made up to last the same way, so
-/// which are temporary isn't read yet, and none are left out.
-pub(crate) fn temporary_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+/// Windows marks a privacy address and one it made up to last the same way, so
+/// which are privacy addresses isn't read yet, and none are left out.
+pub(crate) fn privacy_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
     BTreeSet::new()
 }
 
