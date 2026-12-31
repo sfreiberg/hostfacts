@@ -25,6 +25,6 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
 }
 
 /// facter has no sockets, cores or threads for the BSDs either.
-pub(crate) fn topology() -> crate::Topology {
+pub(crate) fn topology(_system: &System) -> crate::Topology {
     crate::Topology::default()
 }

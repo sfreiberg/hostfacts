@@ -36,6 +36,7 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "windows-registry",
+ "windows-sys",
 ]
 
 [[package]]

@@ -21,6 +21,8 @@ libc = "0.2"
 # What Windows records about itself, its processor and its services.
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101"
+# How many processors are fitted, which the registry doesn't say.
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 serde_json = "1"

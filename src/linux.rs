@@ -19,7 +19,7 @@ pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
 
 /// Each processor the system schedules on says which socket and which core it's
 /// in, which is where `lscpu` reads them from too.
-pub(crate) fn topology() -> Topology {
+pub(crate) fn topology(_system: &sysinfo::System) -> Topology {
     let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") else {
         return Topology::default();
     };

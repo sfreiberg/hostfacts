@@ -50,8 +50,6 @@ impl std::error::Error for Error {}
 ///
 /// Where this differs from facter:
 /// - `os.architecture` is spelled one way on every system, `x86_64` or `arm64`.
-/// - `processors.models` names each model once, not once for each processor, and
-///   `processors.physicalcount` is the number of sockets on a Mac too.
 /// - `networking.interfaces` is a list, as an interface's name can have dots in
 ///   it, and `networking.addresses` lists every address.
 /// - Sizes are in bytes only.
@@ -85,7 +83,8 @@ pub struct Facts {
 pub struct Processors {
     /// How many the system schedules on, which counts each thread of a core.
     pub count: usize,
-    /// How many processors are fitted, each in its own socket.
+    /// How many processors are fitted, each in its own socket. On a Mac it's the
+    /// number of cores, as facter has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub physicalcount: Option<usize>,
     /// The cores of one processor.
@@ -94,6 +93,8 @@ pub struct Processors {
     /// The threads of one core.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub threads: Option<usize>,
+    /// The name of each processor the system schedules on, or of each one fitted
+    /// on Windows, as facter lists them.
     pub models: Vec<String>,
 }
 
@@ -165,7 +166,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
     let board = Motherboard::new().ok();
-    let topology = platform::topology();
+    let topology = platform::topology(&system);
 
     Ok(Facts {
         kernel: platform::KERNEL,
@@ -178,7 +179,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             physicalcount: topology.physicalcount,
             cores: topology.cores,
             threads: topology.threads,
-            models: distinct(platform::processor_models(&system)),
+            models: platform::processor_models(&system),
         },
         memory: Memory {
             system: SystemMemory {
@@ -200,18 +201,6 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         },
         services: platform::services(),
     })
-}
-
-/// Each model of processor the host has, once.
-fn distinct(models: Vec<String>) -> Vec<String> {
-    let mut distinct: Vec<String> = Vec::new();
-    for model in models {
-        let model = model.trim();
-        if !model.is_empty() && !distinct.iter().any(|known| known == model) {
-            distinct.push(model.to_string());
-        }
-    }
-    distinct
 }
 
 #[cfg(test)]
@@ -259,11 +248,5 @@ mod tests {
     fn what_a_host_does_not_say_is_left_out() {
         let dmi = serde_json::to_value(Dmi::default()).unwrap();
         assert_eq!(dmi, serde_json::json!({ "product": {}, "board": {} }));
-    }
-
-    #[test]
-    fn each_processor_model_is_named_once() {
-        let models = ["Xeon ", "Xeon", "", " EPYC"].map(String::from);
-        assert_eq!(distinct(models.to_vec()), ["Xeon", "EPYC"]);
     }
 }

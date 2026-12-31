@@ -12,10 +12,13 @@ pub(crate) fn architecture() -> String {
     os::architecture(&System::cpu_arch())
 }
 
-/// The name of each processor.
+/// The name of each processor the system schedules on.
 pub(crate) fn processor_models(system: &System) -> Vec<String> {
-    let models = system.cpus().iter().map(|cpu| cpu.brand().to_string());
-    models.collect()
+    let models = system
+        .cpus()
+        .iter()
+        .map(|cpu| cpu.brand().trim().to_string());
+    models.filter(|model| !model.is_empty()).collect()
 }
 
 /// None of these list their services yet.

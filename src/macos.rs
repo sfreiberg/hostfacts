@@ -29,14 +29,12 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
     }
 }
 
-/// facter reads the cores and threads from the same places. Its `physicalcount`
-/// is the number of cores, where this is the number of sockets, as it is on
-/// other systems.
-pub(crate) fn topology() -> Topology {
+/// Read from where facter reads them, so `physicalcount` is the number of cores.
+pub(crate) fn topology(_system: &System) -> Topology {
     let cores = number(c"machdep.cpu.core_count").filter(|cores| *cores > 0);
     let threads = number(c"machdep.cpu.thread_count");
     Topology {
-        physicalcount: number(c"hw.packages"),
+        physicalcount: number(c"hw.physicalcpu_max"),
         cores,
         threads: cores.zip(threads).map(|(cores, threads)| threads / cores),
     }
@@ -146,7 +144,7 @@ mod tests {
 
     #[test]
     fn this_mac_says_how_its_processors_are_made_up() {
-        let topology = topology();
+        let topology = topology(&System::new().unwrap());
         assert!(topology.physicalcount.unwrap() >= 1);
         assert!(topology.cores.unwrap() >= 1);
         assert!(topology.threads.unwrap() >= 1);

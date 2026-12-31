@@ -28,11 +28,8 @@ cargo run --example facts
 ## Where it differs from facter
 
 - `os.architecture` is always `x86_64` or `arm64`, whatever the system calls it.
-- `processors.models` lists each model once, not once per processor.
-- `processors.physicalcount` is the number of sockets on every system. facter
-  gives the number of cores on a Mac.
-- `processors.physicalcount`, `cores` and `threads` aren't reported on Windows
-  yet. Neither facter nor hostfacts reports them on the BSDs.
+- `processors.physicalcount`, `cores` and `threads` aren't reported on the
+  BSDs, where facter doesn't report them either.
 - Nothing is run to find a fact. Where facter runs `lscpu` or `lsb_release`,
   hostfacts reads the files those read, so `os.distro` comes from `os-release`.
 - `networking.interfaces` is a list, because interface names can contain dots.
