@@ -24,7 +24,19 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
     }
 }
 
-/// facter has no sockets, cores or threads for the BSDs either.
+/// FreeBSD says how many threads each core has. It only says how many processors
+/// are fitted as it starts, so that and the cores of each are left out.
+#[cfg(target_os = "freebsd")]
+pub(crate) fn topology(_system: &System) -> crate::Topology {
+    crate::Topology {
+        threads: crate::sysctl::number(c"kern.smp.threads_per_core").filter(|threads| *threads > 0),
+        ..crate::Topology::default()
+    }
+}
+
+/// NetBSD's kernel knows which socket and core each processor is in, and doesn't
+/// say.
+#[cfg(target_os = "netbsd")]
 pub(crate) fn topology(_system: &System) -> crate::Topology {
     crate::Topology::default()
 }

@@ -12,6 +12,8 @@ mod bsd;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod sysctl;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

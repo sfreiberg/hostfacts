@@ -1,12 +1,10 @@
 //! macOS, which facter knows by its kernel, Darwin.
 
-use std::ffi::CStr;
-use std::ptr;
-
 use sysinfo::System;
 
 use crate::Topology;
 use crate::os::{MacVersion, Macosx, Os, Release};
+use crate::sysctl::{bytes, number};
 
 pub(crate) use crate::unix::{kernel_release, processor_models, services};
 
@@ -64,53 +62,9 @@ fn version(full: &str) -> Option<MacVersion> {
     Some(version)
 }
 
-/// What the kernel says under a name, as `sysctl` prints.
-fn sysctl(name: &CStr) -> Option<Vec<u8>> {
-    let mut size = 0;
-    // SAFETY: the name ends in a NUL, and with no buffer only the size is written.
-    let sized = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            ptr::null_mut(),
-            &mut size,
-            ptr::null_mut(),
-            0,
-        )
-    };
-    if sized != 0 {
-        return None;
-    }
-    let mut value = vec![0_u8; size];
-    // SAFETY: the buffer is `size` bytes long, which is what the kernel is told,
-    // and it writes back how many of them it filled.
-    let read = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            value.as_mut_ptr().cast(),
-            &mut size,
-            ptr::null_mut(),
-            0,
-        )
-    };
-    if read != 0 {
-        return None;
-    }
-    value.truncate(size);
-    Some(value)
-}
-
-fn number(name: &CStr) -> Option<usize> {
-    let value = sysctl(name)?;
-    let number = match value.len() {
-        4 => i64::from(i32::from_ne_bytes(value.try_into().ok()?)),
-        8 => i64::from_ne_bytes(value.try_into().ok()?),
-        _ => return None,
-    };
-    usize::try_from(number).ok()
-}
-
-fn text(name: &CStr) -> Option<String> {
-    let value = sysctl(name)?;
+/// Text the kernel keeps under a name.
+fn text(name: &std::ffi::CStr) -> Option<String> {
+    let value = bytes(name)?;
     let text = String::from_utf8(value).ok()?;
     let text = text.trim_end_matches('\0').trim();
     (!text.is_empty()).then(|| text.to_string())
@@ -153,12 +107,8 @@ mod tests {
     #[test]
     fn this_mac_says_its_build() {
         let build = text(c"kern.osversion").unwrap();
-        assert!(
-            build
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric()),
-            "{build}"
-        );
-        assert_eq!(number(c"no.such.name"), None);
+        let plain = |character: char| character.is_ascii_alphanumeric();
+        assert!(build.chars().all(plain), "{build}");
+        assert_eq!(text(c"no.such.name"), None);
     }
 }

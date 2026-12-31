@@ -28,8 +28,9 @@ cargo run --example facts
 ## Where it differs from facter
 
 - `os.architecture` is always `x86_64` or `arm64`, whatever the system calls it.
-- `processors.physicalcount`, `cores` and `threads` aren't reported on the
-  BSDs, where facter doesn't report them either.
+- FreeBSD reports `processors.threads`, which facter doesn't. Its kernel doesn't
+  say how many sockets there are, so `physicalcount` and `cores` are left out,
+  and NetBSD reports none of the three.
 - Nothing is run to find a fact. Where facter runs `lscpu` or `lsb_release`,
   hostfacts reads the files those read, so `os.distro` comes from `os-release`.
 - `networking.interfaces` is a list, because interface names can contain dots.
