@@ -1,5 +1,7 @@
 //! Windows, which records most of this about itself in the registry.
 
+use std::collections::BTreeSet;
+use std::net::Ipv6Addr;
 use std::ptr;
 
 use sysinfo::System;
@@ -7,35 +9,55 @@ use windows_registry::LOCAL_MACHINE;
 use windows_sys::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, RelationProcessorPackage,
 };
-
-use crate::Topology;
+use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
 
 use crate::os::{self, Os, Release, Windows};
+use crate::{Processors, said};
 
 pub(crate) const KERNEL: &str = "windows";
 
+/// Asks the resolver for a host's canonical name.
+pub(crate) const AI_CANONNAME: i32 = windows_sys::Win32::Networking::WinSock::AI_CANONNAME as i32;
+
+const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+const PROCESSORS: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor";
+
+/// The first build of Windows 11, which still calls itself Windows 10.
+const FIRST_OF_ELEVEN: u32 = 22000;
+
 pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
+    let version = LOCAL_MACHINE.open(CURRENT_VERSION).ok();
+    let recorded = |name: &str| said(version.as_ref()?.get_string(name).ok());
+    let build = recorded("CurrentBuildNumber").and_then(|build| build.parse().ok());
+    let release = release(recorded("ProductName").as_deref(), build);
     Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
-        release: System::os_version().ok().as_deref().and_then(release),
+        release: release.as_deref().and_then(Release::of),
         architecture: architecture().map(|reported| os::architecture(&reported)),
         distro: None,
         macosx: None,
         windows: Some(Windows {
-            product_name: System::long_os_version().ok(),
-            display_version: display_version(),
+            product_name: said(System::long_os_version().ok()),
+            display_version: recorded("DisplayVersion"),
         }),
     }
 }
 
-/// Windows' version without its build: `11` of `11 (26100)`.
-fn release(version: &str) -> Option<Release> {
-    Release::of(version.split(" (").next().unwrap_or(version))
+/// The release as facter has it: the year of a server, such as `2022` or
+/// `2012 R2`, and 10 or 11 otherwise, which only the build tells apart.
+fn release(product: Option<&str>, build: Option<u32>) -> Option<String> {
+    let mut words = product.unwrap_or_default().split_whitespace();
+    if words.any(|word| word == "Server") {
+        let year = words
+            .next()
+            .filter(|year| year.starts_with(|first: char| first.is_ascii_digit()))?;
+        let second = words.next().filter(|word| *word == "R2");
+        return Some(second.map_or_else(|| year.to_string(), |second| format!("{year} {second}")));
+    }
+    let eleven = build? >= FIRST_OF_ELEVEN;
+    Some(if eleven { "11" } else { "10" }.to_string())
 }
-
-const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-const PROCESSORS: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor";
 
 /// The kernel's version with its build, such as `10.0.26100`.
 pub(crate) fn kernel_release() -> Option<String> {
@@ -44,12 +66,6 @@ pub(crate) fn kernel_release() -> Option<String> {
     let minor = version.get_u32("CurrentMinorVersionNumber").ok()?;
     let build = version.get_string("CurrentBuildNumber").ok()?;
     Some(format!("{major}.{minor}.{build}"))
-}
-
-/// The update Windows is on, such as `24H2`.
-fn display_version() -> Option<String> {
-    let version = LOCAL_MACHINE.open(CURRENT_VERSION).ok()?;
-    version.get_string("DisplayVersion").ok()
 }
 
 /// The architecture of the processor itself, by Windows' name for it. An x64
@@ -61,61 +77,62 @@ fn architecture() -> Option<String> {
         .ok()
 }
 
-/// The name of each processor fitted, as facter lists them. Windows records a
-/// name for each one it schedules on, so one is taken for each socket. Windows on
-/// Arm runs an x64 program by translating it, and tells it the processor is the
-/// x64 one it pretends to be, so asking the processor would describe that instead.
-pub(crate) fn processor_models(system: &System) -> Vec<String> {
-    let names = scheduled_models();
-    let sockets = sockets().unwrap_or(1);
-    let each = (system.cpus().len() / sockets).max(1);
-    names.into_iter().step_by(each).take(sockets).collect()
+/// As facter lists them: the processors Windows schedules on, the ones fitted,
+/// the cores of each, the threads of each core, and each fitted one's name.
+pub(crate) fn processors(system: &System) -> Processors {
+    let count = scheduled().unwrap_or_else(|| system.cpus().len());
+    let sockets = sockets();
+    let cores = System::physical_core_count().ok();
+    let (cores, threads) = match sockets {
+        Some(sockets) => made_up(sockets, cores, count),
+        None => (None, None),
+    };
+    Processors {
+        count,
+        physicalcount: sockets,
+        cores,
+        threads,
+        models: models(count, sockets.unwrap_or(1)),
+    }
 }
 
-fn scheduled_models() -> Vec<String> {
+/// How many processors Windows schedules on, in every group of them. A program
+/// is only told of its own group's, which is at most 64.
+fn scheduled() -> Option<usize> {
+    // SAFETY: it takes a number and gives one back.
+    let count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    (count > 0).then_some(count as usize)
+}
+
+/// The name of each processor fitted. Windows records a name for each one it
+/// schedules on, so the first of each socket's is read. Windows on Arm runs an x64
+/// program by translating it, and tells it the processor is the x64 one it
+/// pretends to be, so asking the processor would describe that instead.
+fn models(scheduled: usize, sockets: usize) -> Vec<String> {
     let Ok(processors) = LOCAL_MACHINE.open(PROCESSORS) else {
         return Vec::new();
     };
-    let Ok(numbers) = processors.keys() else {
-        return Vec::new();
-    };
-    numbers
-        .filter_map(|number| {
-            processors
-                .open(number)
-                .and_then(|key| key.get_string("ProcessorNameString"))
-                .ok()
+    let each = (scheduled / sockets).max(1);
+    (0..sockets)
+        .filter_map(|socket| {
+            let recorded = processors.open((socket * each).to_string()).ok()?;
+            said(recorded.get_string("ProcessorNameString").ok())
         })
-        .map(|name| name.trim().to_string())
         .collect()
 }
 
-pub(crate) fn topology(system: &System) -> Topology {
-    let Some(sockets) = sockets() else {
-        return Topology::default();
+/// The cores of each processor and the threads of each core, from how many of
+/// each the whole host has. Where cores differ, it's the most any has.
+fn made_up(
+    sockets: usize,
+    cores: Option<usize>,
+    scheduled: usize,
+) -> (Option<usize>, Option<usize>) {
+    let Some(cores) = cores.filter(|cores| *cores > 0) else {
+        return (None, None);
     };
-    let cores = System::physical_core_count().ok();
-    made_up(sockets, cores, system.cpus().len())
-}
-
-/// The cores of each processor and the threads of each core, worked out as
-/// facter does from how many of each the whole host has.
-fn made_up(sockets: usize, cores: Option<usize>, scheduled: usize) -> Topology {
-    let cores = cores
-        .map(|cores| cores / sockets)
-        .filter(|cores| *cores > 0);
-    let threads = cores.map(|cores| {
-        if cores >= scheduled {
-            1
-        } else {
-            scheduled / (cores * sockets)
-        }
-    });
-    Topology {
-        physicalcount: Some(sockets),
-        cores,
-        threads,
-    }
+    let each = cores.div_ceil(sockets);
+    (Some(each), Some(scheduled.div_ceil(cores).max(1)))
 }
 
 /// How many processors are fitted. Windows describes each in a record that
@@ -164,9 +181,6 @@ fn counted(mut records: &[u8]) -> usize {
 
 /// The services Windows has installed. Drivers are left out.
 pub(crate) fn services() -> Option<Vec<String>> {
-    // Any of these bits makes it a service of its own or sharing a process,
-    // rather than a driver.
-    const SERVICE: u32 = 0x10 | 0x20;
     let services = LOCAL_MACHINE
         .open(r"SYSTEM\CurrentControlSet\Services")
         .ok()?;
@@ -177,11 +191,28 @@ pub(crate) fn services() -> Option<Vec<String>> {
             services
                 .open(name)
                 .and_then(|key| key.get_u32("Type"))
-                .is_ok_and(|kind| kind & SERVICE != 0)
+                .is_ok_and(is_service)
         })
         .collect();
     names.sort_by_key(|name| name.to_lowercase());
     Some(names)
+}
+
+/// Whether a kind of entry is a service that stays. Drivers aren't services, and
+/// the copy of a per-user service made for whoever signs in gets a new name each
+/// time, such as `CDPUserSvc_3b7a1`.
+fn is_service(kind: u32) -> bool {
+    /// A service of its own, or one sharing a process.
+    const SERVICE: u32 = 0x10 | 0x20;
+    /// `SERVICE_USERSERVICE_INSTANCE`.
+    const FOR_ONE_SIGN_IN: u32 = 0x80;
+    kind & SERVICE != 0 && kind & FOR_ONE_SIGN_IN == 0
+}
+
+/// Windows marks a temporary address and one it made up to last the same way, so
+/// which are temporary isn't read yet, and none are left out.
+pub(crate) fn temporary_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+    BTreeSet::new()
 }
 
 #[cfg(test)]
@@ -189,42 +220,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn releases_leave_out_the_build() {
-        let eleven = release("11 (26100)").unwrap();
-        assert_eq!((eleven.full.as_str(), eleven.major.as_str()), ("11", "11"));
-        assert_eq!(eleven.minor, None);
-        assert_eq!(release("2022").unwrap().full, "2022");
-        assert_eq!(release(""), None);
+    fn a_servers_release_is_its_year() {
+        let of = |product: &str, build: u32| release(Some(product), Some(build));
+        assert_eq!(
+            of("Windows Server 2022 Datacenter", 20348).as_deref(),
+            Some("2022")
+        );
+        assert_eq!(
+            of("Windows Server 2025 Standard", 26100).as_deref(),
+            Some("2025")
+        );
+        assert_eq!(
+            of("Windows Server 2012 R2 Standard", 9600).as_deref(),
+            Some("2012 R2")
+        );
+        assert_eq!(of("Windows Server Datacenter", 20348), None);
+    }
+
+    #[test]
+    fn other_releases_are_told_apart_by_their_build() {
+        let of = |product: &str, build: u32| release(Some(product), Some(build));
+        // Windows 11 still records itself as Windows 10.
+        assert_eq!(of("Windows 10 Pro", 26100).as_deref(), Some("11"));
+        assert_eq!(of("Windows 10 Pro", 19045).as_deref(), Some("10"));
+        assert_eq!(release(None, Some(22000)).as_deref(), Some("11"));
+        assert_eq!(release(Some("Windows 10 Pro"), None), None);
     }
 
     #[test]
     fn windows_says_what_it_is() {
         assert!(kernel_release().unwrap().starts_with("10."));
         assert!(!services().unwrap().is_empty());
-        let system = {
-            let mut system = System::new().unwrap();
-            system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
-            system
-        };
-        assert!(!processor_models(&system).is_empty());
-        let topology = topology(&system);
-        assert!(topology.physicalcount.unwrap() >= 1);
-        assert!(topology.cores.unwrap() >= 1);
-        assert!(topology.threads.unwrap() >= 1);
+        let os = os(None);
+        assert!(os.release.is_some());
+        assert!(os.architecture.is_some());
     }
 
     #[test]
-    fn cores_and_threads_are_worked_out_as_facter_does() {
-        let all = |sockets, cores, threads| Topology {
-            physicalcount: Some(sockets),
-            cores: Some(cores),
-            threads: Some(threads),
-        };
+    fn windows_says_how_its_processors_are_made_up() {
+        let mut system = System::new().unwrap();
+        system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+        let processors = processors(&system);
+        let sockets = processors.physicalcount.unwrap();
+        let cores = processors.cores.unwrap();
+        let threads = processors.threads.unwrap();
+        assert!(sockets >= 1 && cores >= 1 && threads >= 1);
+        assert!(processors.count >= system.cpus().len());
+        assert!(sockets * cores * threads >= processors.count);
+        assert_eq!(processors.models.len(), sockets);
+    }
+
+    #[test]
+    fn cores_and_threads_are_worked_out_from_the_whole_hosts() {
         // Two processors of eight cores, each core with two threads.
-        assert_eq!(made_up(2, Some(16), 32), all(2, 8, 2));
+        assert_eq!(made_up(2, Some(16), 32), (Some(8), Some(2)));
         // One of four cores with no second threads.
-        assert_eq!(made_up(1, Some(4), 4), all(1, 4, 1));
-        assert_eq!(made_up(1, None, 4).cores, None);
+        assert_eq!(made_up(1, Some(4), 4), (Some(4), Some(1)));
+        // Eight cores with two threads and eight with one.
+        assert_eq!(made_up(1, Some(16), 24), (Some(16), Some(2)));
+        // Four of twenty cores, which is more than one group of 64.
+        assert_eq!(made_up(4, Some(80), 160), (Some(20), Some(2)));
+        assert_eq!(made_up(1, None, 4), (None, None));
     }
 
     #[test]
@@ -239,5 +295,17 @@ mod tests {
         assert_eq!(counted(&[]), 0);
         // One that says it's longer than what's there ends the count.
         assert_eq!(counted(&two[..60]), 1);
+    }
+
+    #[test]
+    fn drivers_and_copies_for_one_sign_in_are_not_services() {
+        assert!(is_service(0x10));
+        assert!(is_service(0x20));
+        // What each sign-in's copy is made from keeps its name.
+        assert!(is_service(0x60));
+        assert!(!is_service(0xE0));
+        assert!(!is_service(0xD0));
+        assert!(!is_service(0x01));
+        assert!(!is_service(0x02));
     }
 }

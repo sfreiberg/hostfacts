@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -34,9 +34,6 @@ pub struct Interface {
     pub addresses: Vec<String>,
 }
 
-/// Asks for the canonical name. The value is the same on every platform we build for.
-const AI_CANONNAME: i32 = 2;
-
 /// How long the resolver gets before the host is left with its short name.
 const FQDN_LOOKUP_LIMIT: Duration = Duration::from_secs(2);
 
@@ -51,13 +48,14 @@ pub fn short_name(hostname: &str) -> String {
 }
 
 /// What the resolver calls this host, as `hostname -f` finds out. It can hang on a
-/// broken resolver, so it gets its own thread and a time limit.
+/// broken resolver, so it gets its own thread and a time limit. A lookup that runs
+/// out of time is left to finish by itself, as there's no way to stop one.
 pub(crate) fn canonical_name(hostname: &str) -> Option<String> {
     let (sender, receiver) = mpsc::channel();
     let hostname = hostname.to_string();
     std::thread::spawn(move || {
         let hints = AddrInfoHints {
-            flags: AI_CANONNAME,
+            flags: crate::platform::AI_CANONNAME,
             address: 0,
             socktype: 0,
             protocol: 0,
@@ -72,10 +70,11 @@ pub(crate) fn canonical_name(hostname: &str) -> Option<String> {
 
 pub(crate) fn gather<'a>(
     interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
+    temporary: &BTreeSet<Ipv6Addr>,
     hostname: Option<&str>,
     canonical: Option<&str>,
 ) -> Networking {
-    let (addresses, interfaces) = addresses(interfaces);
+    let (addresses, interfaces) = addresses(interfaces, temporary);
     let (hostname, fqdn, domain) = names(hostname, canonical);
     Networking {
         hostname,
@@ -87,51 +86,55 @@ pub(crate) fn gather<'a>(
 }
 
 /// The host's names, as facter calls them: `hostname` is the short name, `fqdn` the
-/// name with its domain, and `domain` the rest. Without a resolver answer, a hostname
-/// that already has dots in it is its own fully qualified name.
+/// name with its domain, and `domain` the rest. The resolver's answer only counts
+/// if it's this host's name with a domain, as it can know the host by another, such
+/// as `localhost.localdomain`. Without one, a hostname that already has dots in it
+/// is its own fully qualified name.
 fn names(
     hostname: Option<&str>,
     canonical: Option<&str>,
 ) -> (Option<String>, Option<String>, Option<String>) {
     let short = hostname.map(short_name);
-    let qualified = |name: &&str| name.contains('.');
-    let fqdn = canonical
-        .filter(qualified)
-        .or_else(|| hostname.filter(qualified))
-        .or(short.as_deref())
-        .map(|name| name.trim_end_matches('.').to_lowercase());
-    let domain = match (&fqdn, &short) {
-        (Some(fqdn), Some(short)) => fqdn
-            .strip_prefix(short.as_str())
-            .and_then(|rest| rest.strip_prefix('.'))
-            .map(str::to_string),
-        _ => None,
+    let spelled = |name: &str| name.trim_end_matches('.').to_lowercase();
+    let domain_of = |name: &str| {
+        let rest = name.strip_prefix(short.as_deref()?)?;
+        let domain = rest.strip_prefix('.')?;
+        (!domain.is_empty()).then(|| domain.to_string())
     };
+    let qualified = [canonical, hostname]
+        .into_iter()
+        .flatten()
+        .map(spelled)
+        .find(|name| domain_of(name).is_some());
+    let domain = qualified.as_deref().and_then(domain_of);
+    let fqdn = qualified.or_else(|| short.clone());
     (short, fqdn, domain)
 }
 
-/// Loopback is the same everywhere. Link-local addresses are plentiful, can change with
-/// each reboot or VPN connection, and whoever keeps a history would record every change.
-fn reachable(address: IpAddr) -> bool {
-    let link_local = match address {
+/// Loopback is the same everywhere. Link-local addresses are plentiful and can change
+/// with each reboot or VPN connection, and temporary ones are replaced about daily, so
+/// whoever keeps a history would record every change.
+fn lasting(address: IpAddr, temporary: &BTreeSet<Ipv6Addr>) -> bool {
+    let passing = match address {
         IpAddr::V4(address) => address.is_link_local(),
-        IpAddr::V6(address) => address.is_unicast_link_local(),
+        IpAddr::V6(address) => address.is_unicast_link_local() || temporary.contains(&address),
     };
-    !address.is_loopback() && !link_local
+    !address.is_loopback() && !passing
 }
 
 /// Every address this host has, and where each one is. Addresses that only mean
-/// something on the host or its own link are left out, along with any interface
+/// something on the host or its own link, or that won't last, are left out, along with any interface
 /// that has nothing else.
 fn addresses<'a>(
     interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
+    temporary: &BTreeSet<Ipv6Addr>,
 ) -> (Vec<String>, Vec<Interface>) {
     let mut addresses = BTreeSet::new();
     let mut described = BTreeMap::new();
     for (name, mac, networks) in interfaces {
         let networks: BTreeSet<String> = networks
             .iter()
-            .filter(|network| reachable(network.addr))
+            .filter(|network| lasting(network.addr, temporary))
             .inspect(|network| {
                 addresses.insert(network.addr.to_string());
             })
@@ -186,10 +189,18 @@ mod tests {
         );
         assert_eq!(named(Some("web-1"), None), all("web-1", "web-1", None));
 
-        // The resolver knows the host by another name, which isn't its domain.
+        // The resolver knows the host by another name, which isn't this one's.
         assert_eq!(
             named(Some("web-1"), Some("alias.example.net.")),
-            all("web-1", "alias.example.net", None)
+            all("web-1", "web-1", None)
+        );
+        assert_eq!(
+            named(Some("web-1"), Some("localhost.localdomain")),
+            all("web-1", "web-1", None)
+        );
+        assert_eq!(
+            named(Some("web-1"), Some("WEB-1.Example.com.")),
+            all("web-1", "web-1.example.com", Some("example.com"))
         );
 
         assert_eq!(named(None, None), [None, None, None]);
@@ -224,7 +235,7 @@ mod tests {
             ("eth0".to_string(), mac, &wired),
         ];
 
-        let (addresses, interfaces) = addresses(interfaces.into_iter());
+        let (addresses, interfaces) = addresses(interfaces.into_iter(), &BTreeSet::new());
 
         assert_eq!(addresses, ["10.0.0.9", "192.168.0.5", "fd00::5"]);
         assert_eq!(
@@ -248,7 +259,7 @@ mod tests {
             ("eth1".to_string(), MacAddr::UNSPECIFIED, &[]),
         ];
 
-        let (addresses, interfaces) = addresses(interfaces.into_iter());
+        let (addresses, interfaces) = addresses(interfaces.into_iter(), &BTreeSet::new());
 
         assert!(addresses.is_empty());
         assert!(interfaces.is_empty());
@@ -263,7 +274,7 @@ mod tests {
             ("eth0".to_string(), MacAddr::UNSPECIFIED, &wired),
         ];
 
-        let (addresses, interfaces) = addresses(interfaces.into_iter());
+        let (addresses, interfaces) = addresses(interfaces.into_iter(), &BTreeSet::new());
 
         assert_eq!(addresses, ["192.168.0.5"]);
         assert_eq!(interfaces, [interface("eth0", None, &["192.168.0.5/24"])]);
@@ -277,8 +288,21 @@ mod tests {
             ("eth1".to_string(), MacAddr::UNSPECIFIED, &shared),
         ];
 
-        let (addresses, _) = addresses(interfaces.into_iter());
+        let (addresses, _) = addresses(interfaces.into_iter(), &BTreeSet::new());
 
         assert_eq!(addresses, ["10.0.0.1"]);
+    }
+
+    #[test]
+    fn temporary_addresses_are_left_out() {
+        let wired = [network("2001:db8::1/64"), network("2001:db8::abcd/64")];
+        let interfaces: [(String, MacAddr, &[IpNetwork]); 1] =
+            [("eth0".to_string(), MacAddr::UNSPECIFIED, &wired)];
+        let temporary = BTreeSet::from(["2001:db8::abcd".parse().unwrap()]);
+
+        let (addresses, interfaces) = addresses(interfaces.into_iter(), &temporary);
+
+        assert_eq!(addresses, ["2001:db8::1"]);
+        assert_eq!(interfaces, [interface("eth0", None, &["2001:db8::1/64"])]);
     }
 }

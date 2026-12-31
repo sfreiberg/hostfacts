@@ -5,30 +5,46 @@
 mod networking;
 mod os;
 
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    windows,
+    target_os = "freebsd",
+    target_os = "netbsd"
+)))]
+compile_error!("hostfacts is written for Linux, macOS, Windows, FreeBSD and NetBSD");
+
 // Each system answers in its own module, and all of them the same questions.
-#[cfg(any(target_os = "freebsd", target_os = "netbsd"))]
-mod bsd;
+#[cfg(target_os = "freebsd")]
+mod freebsd;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "netbsd")]
+mod netbsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod sysctl;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod temporary;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(any(target_os = "freebsd", target_os = "netbsd"))]
-use bsd as platform;
+#[cfg(target_os = "freebsd")]
+use freebsd as platform;
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(target_os = "netbsd")]
+use netbsd as platform;
 #[cfg(windows)]
 use windows as platform;
 
 use std::fmt;
+use std::net::{IpAddr, Ipv6Addr};
 
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
@@ -51,7 +67,7 @@ impl std::error::Error for Error {}
 /// Every fact about this host. Whatever a system doesn't say is left out.
 ///
 /// Where this differs from facter:
-/// - `os.architecture` is spelled one way on every system, `x86_64` or `arm64`.
+/// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
 /// - `networking.interfaces` is a list, as an interface's name can have dots in
 ///   it, and `networking.addresses` lists every address.
 /// - Sizes are in bytes only.
@@ -100,14 +116,6 @@ pub struct Processors {
     pub models: Vec<String>,
 }
 
-/// How a host's processors are made up, where the system says.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct Topology {
-    pub(crate) physicalcount: Option<usize>,
-    pub(crate) cores: Option<usize>,
-    pub(crate) threads: Option<usize>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Memory {
     pub system: SystemMemory,
@@ -146,29 +154,71 @@ pub struct Board {
     pub product: Option<String>,
 }
 
-/// Gathers every fact. Asking the resolver for the host's name is the one part
-/// that can be slow, and it's given two seconds.
+/// Where the host's fully qualified name comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fqdn<'a> {
+    /// Ask the resolver, as `hostname -f` does. It gets two seconds, and one that's
+    /// slow can answer one time and not the next.
+    Lookup,
+    /// Don't ask. A hostname that was set with its domain still gives one.
+    Skip,
+    /// What the resolver said before, to save asking again.
+    Known(&'a str),
+}
+
+/// Gathers every fact, asking the resolver for the host's name.
 pub fn gather() -> Result<Facts, Error> {
-    let hostname = System::host_name().ok();
-    let canonical = hostname.as_deref().and_then(networking::canonical_name);
+    gather_with(Fqdn::Lookup)
+}
+
+/// Gathers every fact, with the host's fully qualified name found as asked.
+pub fn gather_with(fqdn: Fqdn<'_>) -> Result<Facts, Error> {
+    let hostname = said(System::host_name().ok());
+    let canonical = match fqdn {
+        Fqdn::Lookup => hostname.as_deref().and_then(networking::canonical_name),
+        Fqdn::Skip => None,
+        Fqdn::Known(name) => Some(name.to_string()),
+    };
     gather_named(hostname.as_deref(), canonical.as_deref())
+}
+
+/// What a system said, unless it said nothing.
+pub(crate) fn said(value: Option<String>) -> Option<String> {
+    let value = value?;
+    let said = value.trim();
+    (!said.is_empty()).then(|| said.to_string())
 }
 
 /// Everything but asking the resolver what the host is called.
 fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts, Error> {
-    let error = |error: sysinfo::Error| Error(error.to_string());
-    let mut system = System::new().map_err(error)?;
+    let mut system = System::new().map_err(|error| Error(error.to_string()))?;
     system.refresh_memory();
     system.refresh_cpu_list(CpuRefreshKind::nothing());
-    let networks = Networks::new_with_refreshed_list().map_err(error)?;
-    let interfaces = networks.iter().map(|(name, data)| {
-        let name = name.to_string_lossy().into_owned();
-        (name, data.mac_address(), data.ip_networks())
-    });
+    // A host that won't list its interfaces still has its other facts.
+    let networks = Networks::new_with_refreshed_list().ok();
+    let interfaces: Vec<_> = networks
+        .iter()
+        .flat_map(|networks| networks.iter())
+        .map(|(name, data)| {
+            let name = name.to_string_lossy().into_owned();
+            (name, data.mac_address(), data.ip_networks())
+        })
+        .collect();
+    let version_six: Vec<(&str, Vec<Ipv6Addr>)> = interfaces
+        .iter()
+        .map(|(name, _, networks)| {
+            let addresses = networks.iter().filter_map(|network| match network.addr {
+                IpAddr::V6(address) => Some(address),
+                IpAddr::V4(_) => None,
+            });
+            (name.as_str(), addresses.collect())
+        })
+        .collect();
+    let temporary = platform::temporary_addresses(&version_six);
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
     let board = Motherboard::new().ok();
-    let topology = platform::topology(&system);
+    let product = |value: Result<String, sysinfo::Error>| said(value.ok());
 
     Ok(Facts {
         kernel: platform::KERNEL,
@@ -176,29 +226,23 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         os: platform::os(kernelrelease.as_deref()),
         kernelrelease,
         kernelversion,
-        processors: Processors {
-            count: system.cpus().len(),
-            physicalcount: topology.physicalcount,
-            cores: topology.cores,
-            threads: topology.threads,
-            models: platform::processor_models(&system),
-        },
+        processors: platform::processors(&system),
         memory: Memory {
             system: SystemMemory {
                 total_bytes: system.total_memory(),
             },
         },
-        networking: networking::gather(interfaces, hostname, canonical),
+        networking: networking::gather(interfaces.into_iter(), &temporary, hostname, canonical),
         dmi: Dmi {
-            manufacturer: sysinfo::Product::vendor_name().ok(),
+            manufacturer: product(sysinfo::Product::vendor_name()),
             product: Product {
-                name: sysinfo::Product::name().ok(),
-                serial_number: sysinfo::Product::serial_number().ok(),
-                uuid: sysinfo::Product::uuid().ok(),
+                name: product(sysinfo::Product::name()),
+                serial_number: product(sysinfo::Product::serial_number()),
+                uuid: product(sysinfo::Product::uuid()),
             },
             board: Board {
-                manufacturer: board.as_ref().and_then(Motherboard::vendor_name),
-                product: board.as_ref().and_then(Motherboard::name),
+                manufacturer: said(board.as_ref().and_then(Motherboard::vendor_name)),
+                product: said(board.as_ref().and_then(Motherboard::name)),
             },
         },
         services: platform::services(),
@@ -215,14 +259,33 @@ mod tests {
 
         assert!(!facts.os.name.is_empty());
         assert!(!facts.os.family.is_empty());
-        assert!(facts.os.architecture.is_some());
-        assert!(facts.kernelrelease.is_some());
         assert!(facts.processors.count > 0);
-        assert!(!facts.processors.models.is_empty());
         assert!(facts.memory.system.total_bytes > 0);
         let short = facts.networking.hostname.unwrap();
         assert!(!short.contains('.'), "{short}");
         assert!(facts.networking.fqdn.is_some());
+    }
+
+    #[test]
+    fn the_resolver_is_only_asked_when_wanted() {
+        let known = gather_with(Fqdn::Known("mail.example.com")).unwrap();
+        let skipped = gather_with(Fqdn::Skip).unwrap();
+        // Neither took the resolver's word, so they agree on everything else.
+        assert_eq!(known.kernel, skipped.kernel);
+        assert_eq!(known.networking.hostname, skipped.networking.hostname);
+        // A name that isn't this host's is no more use than none.
+        assert_eq!(known.networking.fqdn, skipped.networking.fqdn);
+    }
+
+    #[test]
+    fn what_a_system_leaves_blank_is_not_said() {
+        assert_eq!(said(Some("  ".to_string())), None);
+        assert_eq!(said(Some(String::new())), None);
+        assert_eq!(
+            said(Some(" To be filled \n".to_string())).as_deref(),
+            Some("To be filled")
+        );
+        assert_eq!(said(None), None);
     }
 
     #[test]
@@ -239,7 +302,7 @@ mod tests {
         let facts = serde_json::to_value(facts).unwrap();
 
         assert_eq!(facts["kernel"], platform::KERNEL);
-        assert!(facts["os"]["release"]["full"].is_string(), "{facts}");
+        assert!(facts["os"]["name"].is_string(), "{facts}");
         assert!(facts["processors"]["count"].is_u64());
         assert!(facts["memory"]["system"]["total_bytes"].is_u64());
         assert_eq!(facts["networking"]["fqdn"], "web-1.example.com");

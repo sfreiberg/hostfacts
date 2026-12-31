@@ -14,15 +14,16 @@ dns-lookup = "4"
 serde = { version = "1", features = ["derive"] }
 sysinfo = { version = "0.40.1", default-features = false, features = ["network", "system"] }
 
-# What the kernel says of its processors and, on a Mac, its build.
-[target.'cfg(any(target_os = "macos", target_os = "freebsd"))'.dependencies]
+# The kernel's release and, on a Mac and FreeBSD, what else it says of itself.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # What Windows records about itself, its processor and its services.
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101"
-# How many processors are fitted, which the registry doesn't say.
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+# How many processors there are and how many are fitted, which the registry
+# doesn't say.
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 serde_json = "1"

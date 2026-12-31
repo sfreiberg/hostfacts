@@ -1,11 +1,15 @@
 //! Linux, which says what distribution it is in its `os-release` file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv6Addr;
 
-use crate::Topology;
+use sysinfo::System;
+
+use crate::Processors;
 use crate::os::{Distro, Os, Release};
+use crate::unix::Topology;
 
-pub(crate) use crate::unix::{kernel_release, processor_models, services};
+pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "Linux";
 
@@ -17,9 +21,13 @@ pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
     linux(&described, Some(crate::unix::architecture()))
 }
 
+pub(crate) fn processors(system: &System) -> Processors {
+    crate::unix::processors(system, topology())
+}
+
 /// Each processor the system schedules on says which socket and which core it's
 /// in, which is where `lscpu` reads them from too.
-pub(crate) fn topology(_system: &sysinfo::System) -> Topology {
+fn topology() -> Topology {
     let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") else {
         return Topology::default();
     };
@@ -36,18 +44,45 @@ pub(crate) fn topology(_system: &sysinfo::System) -> Topology {
 }
 
 /// Sockets, the cores of each and the threads of each core, from the socket and
-/// core every processor is in.
+/// core every processor is in. Where they differ, as on a processor that mixes
+/// kinds of core, it's the most any has, as `lscpu` says.
 fn counted(placed: &[(String, String)]) -> Topology {
-    let sockets: BTreeSet<&String> = placed.iter().map(|(socket, _)| socket).collect();
-    let cores: BTreeSet<&(String, String)> = placed.iter().collect();
-    if sockets.is_empty() {
-        return Topology::default();
+    let mut threads: BTreeMap<&(String, String), usize> = BTreeMap::new();
+    for core in placed {
+        *threads.entry(core).or_default() += 1;
+    }
+    let mut cores: BTreeMap<&String, usize> = BTreeMap::new();
+    for (socket, _) in threads.keys() {
+        *cores.entry(socket).or_default() += 1;
     }
     Topology {
-        physicalcount: Some(sockets.len()),
-        cores: Some(cores.len() / sockets.len()),
-        threads: Some(placed.len() / cores.len()),
+        physicalcount: (!cores.is_empty()).then_some(cores.len()),
+        cores: cores.values().max().copied(),
+        threads: threads.values().max().copied(),
     }
+}
+
+/// The temporary addresses, which are made up for privacy and replaced about
+/// daily, so they say nothing lasting of a host.
+pub(crate) fn temporary_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+    let listed = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
+    temporary(&listed)
+}
+
+/// The kernel lists each address as 32 hex digits, then the interface's number,
+/// the prefix's length, the scope, the flags and the interface's name.
+fn temporary(listed: &str) -> BTreeSet<Ipv6Addr> {
+    /// `IFA_F_TEMPORARY`.
+    const TEMPORARY: u32 = 0x01;
+    listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let address = u128::from_str_radix(fields.next()?, 16).ok()?;
+            let flags = u32::from_str_radix(fields.nth(3)?, 16).ok()?;
+            (flags & TEMPORARY != 0).then(|| Ipv6Addr::from(address))
+        })
+        .collect()
 }
 
 /// Ubuntu's `24.04` is one number, as facter has it.
@@ -109,7 +144,11 @@ fn distribution_name(name: &str) -> String {
     let first = |count: usize| words.iter().take(count).copied().collect::<String>();
     if lower.starts_with("sles") {
         "SLES".to_string()
-    } else if lower.starts_with("arch") || lower.starts_with("manjaro") {
+    } else if lower.starts_with("arch")
+        || lower.starts_with("manjaro")
+        || lower.starts_with("linux ")
+    {
+        // `Linuxmint` of `Linux Mint`, as the first word alone says nothing.
         capitalized(&first(2))
     } else if lower.starts_with("red") || lower.starts_with("oracle") {
         first(2)
@@ -240,7 +279,47 @@ mod tests {
             (Some(1), Some(4), Some(1))
         );
 
+        // Two cores with two threads and two with one, as mixed processors have.
+        let mixed = placed(&[
+            ("0", "0"),
+            ("0", "0"),
+            ("0", "1"),
+            ("0", "1"),
+            ("0", "2"),
+            ("0", "3"),
+        ]);
+        let topology = counted(&mixed);
+        assert_eq!(
+            (topology.physicalcount, topology.cores, topology.threads),
+            (Some(1), Some(4), Some(2))
+        );
+
         assert_eq!(counted(&[]), Topology::default());
+    }
+
+    #[test]
+    fn temporary_addresses_are_the_ones_flagged_so() {
+        let listed = "\
+            fe800000000000000a0027fffe123456 02 40 20 80     eth0\n\
+            20010db8000000000a0027fffe123456 02 40 00 00     eth0\n\
+            20010db8000000001c2d3e4f5a6b7c8d 02 40 00 01     eth0\n\
+            00000000000000000000000000000001 01 80 10 80       lo\n";
+        let expected: Ipv6Addr = "2001:db8::1c2d:3e4f:5a6b:7c8d".parse().unwrap();
+        assert_eq!(temporary(listed), BTreeSet::from([expected]));
+        assert!(temporary("").is_empty());
+        assert!(temporary("not what the kernel writes\n").is_empty());
+    }
+
+    #[test]
+    fn a_name_that_starts_with_linux_keeps_its_second_word() {
+        let mint = linux(
+            "NAME=\"Linux Mint\"\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"22\"\n",
+            None,
+        );
+        assert_eq!(
+            (mint.name.as_str(), mint.family.as_str()),
+            ("Linuxmint", "Debian")
+        );
     }
 
     #[test]

@@ -2,11 +2,13 @@
 
 use sysinfo::System;
 
-use crate::Topology;
+use crate::Processors;
 use crate::os::{MacVersion, Macosx, Os, Release};
 use crate::sysctl::{bytes, number};
+use crate::unix::Topology;
 
-pub(crate) use crate::unix::{kernel_release, processor_models, services};
+pub(crate) use crate::temporary::addresses as temporary_addresses;
+pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "Darwin";
 
@@ -16,7 +18,7 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
         release: kernelrelease.and_then(Release::of),
-        architecture: Some(crate::unix::architecture()),
+        architecture: Some(architecture()),
         distro: None,
         macosx: Some(Macosx {
             product: "macOS".to_string(),
@@ -27,14 +29,30 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
     }
 }
 
+/// The processor's own architecture. A program built for Intel runs on Apple's
+/// processors by being translated, and is told it's on Intel.
+fn architecture() -> String {
+    if number(c"sysctl.proc_translated") == Some(1) {
+        "arm64".to_string()
+    } else {
+        crate::unix::architecture()
+    }
+}
+
+pub(crate) fn processors(system: &System) -> Processors {
+    crate::unix::processors(system, topology())
+}
+
 /// Read from where facter reads them, so `physicalcount` is the number of cores.
-pub(crate) fn topology(_system: &System) -> Topology {
+fn topology() -> Topology {
     let cores = number(c"machdep.cpu.core_count").filter(|cores| *cores > 0);
     let threads = number(c"machdep.cpu.thread_count");
     Topology {
         physicalcount: number(c"hw.physicalcpu_max"),
         cores,
-        threads: cores.zip(threads).map(|(cores, threads)| threads / cores),
+        threads: cores
+            .zip(threads)
+            .map(|(cores, threads)| threads.div_ceil(cores)),
     }
 }
 
@@ -98,7 +116,7 @@ mod tests {
 
     #[test]
     fn this_mac_says_how_its_processors_are_made_up() {
-        let topology = topology(&System::new().unwrap());
+        let topology = topology();
         assert!(topology.physicalcount.unwrap() >= 1);
         assert!(topology.cores.unwrap() >= 1);
         assert!(topology.threads.unwrap() >= 1);
@@ -110,5 +128,15 @@ mod tests {
         let plain = |character: char| character.is_ascii_alphanumeric();
         assert!(build.chars().all(plain), "{build}");
         assert_eq!(text(c"no.such.name"), None);
+    }
+
+    #[test]
+    fn the_architecture_is_the_processors_own() {
+        // Apple's processors say so whatever the program was built for.
+        if number(c"hw.optional.arm64") == Some(1) {
+            assert_eq!(architecture(), "arm64");
+        } else {
+            assert_eq!(architecture(), "x86_64");
+        }
     }
 }
