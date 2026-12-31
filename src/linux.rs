@@ -6,6 +6,7 @@ use std::net::Ipv6Addr;
 use sysinfo::System;
 
 use crate::Processors;
+use crate::networking::Listed;
 use crate::os::{Distro, Os, Release};
 use crate::unix::Topology;
 
@@ -25,8 +26,8 @@ pub(crate) fn processors(system: &System) -> Processors {
     crate::unix::processors(system, topology())
 }
 
-/// Each processor the system schedules on says which socket and which core it's
-/// in, which is where `lscpu` reads them from too.
+/// Each processor the system schedules on says which socket it's in and which
+/// others share its core, which is where `lscpu` reads them from too.
 fn topology() -> Topology {
     let Ok(entries) = std::fs::read_dir("/sys/devices/system/cpu") else {
         return Topology::default();
@@ -36,16 +37,19 @@ fn topology() -> Topology {
             let topology = entry.ok()?.path().join("topology");
             let read = |name: &str| std::fs::read_to_string(topology.join(name)).ok();
             let socket = read("physical_package_id")?;
-            let core = read("core_id")?;
+            // Older kernels have the second name for the same list.
+            let core = read("core_cpus_list").or_else(|| read("thread_siblings_list"))?;
             Some((socket.trim().to_string(), core.trim().to_string()))
         })
         .collect();
     counted(&placed)
 }
 
-/// Sockets, the cores of each and the threads of each core, from the socket and
-/// core every processor is in. Where they differ, as on a processor that mixes
-/// kinds of core, it's the most any has, as `lscpu` says.
+/// Sockets, the cores of each and the threads of each core, from the socket every
+/// processor is in and the list of processors sharing its core. The list tells
+/// cores apart where their numbers don't, as on boards whose numbering starts
+/// again for each kind of core. Where cores or sockets differ, as on a processor
+/// that mixes kinds of core, it's the most any has, as `lscpu` says.
 fn counted(placed: &[(String, String)]) -> Topology {
     let mut threads: BTreeMap<&(String, String), usize> = BTreeMap::new();
     for core in placed {
@@ -64,7 +68,7 @@ fn counted(placed: &[(String, String)]) -> Topology {
 
 /// The IPv6 privacy addresses, which the kernel calls temporary. They're made up
 /// and replaced about daily, so they say nothing lasting of a host.
-pub(crate) fn privacy_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+pub(crate) fn privacy_addresses(_interfaces: &[Listed<'_>]) -> BTreeSet<Ipv6Addr> {
     let listed = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
     privacy_addresses_in(&listed)
 }
@@ -116,12 +120,12 @@ fn linux(os_release: &str, architecture: Option<String>) -> Os {
         if ubuntu {
             Some(whole(&version))
         } else {
-            Release::of(&version)
+            crate::unix::release(&version)
         }
     });
     let distro = Distro {
         id: name.clone(),
-        release: version.as_deref().and_then(Release::of),
+        release: version.as_deref().and_then(crate::unix::release),
         description: field("PRETTY_NAME"),
         codename: field("VERSION_CODENAME"),
     };
@@ -257,14 +261,14 @@ mod tests {
     fn sockets_cores_and_threads_are_counted_from_where_each_processor_is() {
         // Two sockets of two cores, each with two threads.
         let two_sockets = placed(&[
-            ("0", "0"),
-            ("0", "0"),
-            ("0", "1"),
-            ("0", "1"),
-            ("1", "0"),
-            ("1", "0"),
-            ("1", "1"),
-            ("1", "1"),
+            ("0", "0,4"),
+            ("0", "0,4"),
+            ("0", "1,5"),
+            ("0", "1,5"),
+            ("1", "2,6"),
+            ("1", "2,6"),
+            ("1", "3,7"),
+            ("1", "3,7"),
         ]);
         let topology = counted(&two_sockets);
         assert_eq!(topology.physicalcount, Some(2));
@@ -281,17 +285,35 @@ mod tests {
 
         // Two cores with two threads and two with one, as mixed processors have.
         let mixed = placed(&[
-            ("0", "0"),
-            ("0", "0"),
-            ("0", "1"),
-            ("0", "1"),
-            ("0", "2"),
-            ("0", "3"),
+            ("0", "0-1"),
+            ("0", "0-1"),
+            ("0", "2-3"),
+            ("0", "2-3"),
+            ("0", "4"),
+            ("0", "5"),
         ]);
         let topology = counted(&mixed);
         assert_eq!(
             (topology.physicalcount, topology.cores, topology.threads),
             (Some(1), Some(4), Some(2))
+        );
+
+        // Eight cores of two kinds, each kind numbered from nought, so only the
+        // lists tell them apart.
+        let two_kinds = placed(&[
+            ("0", "0"),
+            ("0", "1"),
+            ("0", "2"),
+            ("0", "3"),
+            ("0", "4"),
+            ("0", "5"),
+            ("0", "6"),
+            ("0", "7"),
+        ]);
+        let topology = counted(&two_kinds);
+        assert_eq!(
+            (topology.physicalcount, topology.cores, topology.threads),
+            (Some(1), Some(8), Some(1))
         );
 
         assert_eq!(counted(&[]), Topology::default());

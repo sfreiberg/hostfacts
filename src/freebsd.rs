@@ -3,7 +3,7 @@
 use sysinfo::System;
 
 use crate::Processors;
-use crate::os::{Os, Release};
+use crate::os::Os;
 use crate::unix::Topology;
 
 pub(crate) use crate::privacy_addresses::among as privacy_addresses;
@@ -16,7 +16,7 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
     Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
-        release: kernelrelease.and_then(Release::of),
+        release: kernelrelease.and_then(crate::unix::release),
         architecture: Some(crate::unix::architecture()),
         distro: None,
         macosx: None,

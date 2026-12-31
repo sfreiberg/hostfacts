@@ -31,24 +31,6 @@ pub struct Release {
     pub minor: Option<String>,
 }
 
-impl Release {
-    /// `14.1-RELEASE` is 14 and 1.
-    pub(crate) fn of(full: &str) -> Option<Self> {
-        let full = full.trim();
-        let mut parts = full.split('.');
-        let major = parts.next().filter(|major| !major.is_empty())?;
-        let minor: Option<String> = parts.next().map(|minor| {
-            let digits = minor.chars().take_while(char::is_ascii_digit);
-            digits.collect()
-        });
-        Some(Self {
-            full: full.to_string(),
-            major: major.to_string(),
-            minor: minor.filter(|minor| !minor.is_empty()),
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Distro {
     /// The distribution, such as `Ubuntu`.
@@ -122,26 +104,6 @@ pub(crate) fn architecture(reported: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn release(full: &str, major: &str, minor: Option<&str>) -> Option<Release> {
-        Some(Release {
-            full: full.to_string(),
-            major: major.to_string(),
-            minor: minor.map(String::from),
-        })
-    }
-
-    #[test]
-    fn releases_are_split_into_their_numbers() {
-        assert_eq!(Release::of("9.4"), release("9.4", "9", Some("4")));
-        assert_eq!(Release::of("25.6.0"), release("25.6.0", "25", Some("6")));
-        assert_eq!(
-            Release::of("14.1-RELEASE"),
-            release("14.1-RELEASE", "14", Some("1"))
-        );
-        assert_eq!(Release::of("12"), release("12", "12", None));
-        assert_eq!(Release::of(""), None);
-    }
 
     #[test]
     fn kernel_versions_are_the_numbers_a_release_starts_with() {

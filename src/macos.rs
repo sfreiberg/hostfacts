@@ -3,7 +3,7 @@
 use sysinfo::System;
 
 use crate::Processors;
-use crate::os::{MacVersion, Macosx, Os, Release};
+use crate::os::{MacVersion, Macosx, Os};
 use crate::sysctl::{bytes, number};
 use crate::unix::Topology;
 
@@ -17,7 +17,7 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
     Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
-        release: kernelrelease.and_then(Release::of),
+        release: kernelrelease.and_then(crate::unix::release),
         architecture: Some(architecture()),
         distro: None,
         macosx: Some(Macosx {

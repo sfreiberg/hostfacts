@@ -16,7 +16,8 @@ sysinfo = { version = "0.40.1", default-features = false, features = ["network",
 
 # The kernel's release and, on a Mac and FreeBSD, what else it says of itself.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+# From 0.2.187, which first has what asks for an address's flags.
+libc = "0.2.187"
 
 # What Windows records about itself, its processor and its services.
 [target.'cfg(windows)'.dependencies]

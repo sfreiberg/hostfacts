@@ -5,7 +5,8 @@ use std::mem::MaybeUninit;
 
 use sysinfo::System;
 
-use crate::{Processors, os};
+use crate::Processors;
+use crate::os::{self, Release};
 
 /// How a host's processors are made up, where the system says.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -30,6 +31,22 @@ pub(crate) fn kernel_release() -> Option<String> {
     // SAFETY: each field it fills in ends with a NUL.
     let release = unsafe { CStr::from_ptr(name.release.as_ptr()) };
     crate::said(Some(release.to_string_lossy().into_owned()))
+}
+
+/// A release with its numbers apart: `14.1-RELEASE` is 14 and 1.
+pub(crate) fn release(full: &str) -> Option<Release> {
+    let full = full.trim();
+    let mut parts = full.split('.');
+    let major = parts.next().filter(|major| !major.is_empty())?;
+    let minor: Option<String> = parts.next().map(|minor| {
+        let digits = minor.chars().take_while(char::is_ascii_digit);
+        digits.collect()
+    });
+    Some(Release {
+        full: full.to_string(),
+        major: major.to_string(),
+        minor: minor.filter(|minor| !minor.is_empty()),
+    })
 }
 
 pub(crate) fn architecture() -> String {
@@ -68,5 +85,21 @@ mod tests {
             release.starts_with(|first: char| first.is_ascii_digit()),
             "{release}"
         );
+    }
+
+    #[test]
+    fn releases_are_split_into_their_numbers() {
+        let split = |full: &str| {
+            let release = release(full).unwrap();
+            assert_eq!(release.full, full);
+            (release.major, release.minor)
+        };
+        let numbers =
+            |major: &str, minor: Option<&str>| (major.to_string(), minor.map(String::from));
+        assert_eq!(split("9.4"), numbers("9", Some("4")));
+        assert_eq!(split("25.6.0"), numbers("25", Some("6")));
+        assert_eq!(split("14.1-RELEASE"), numbers("14", Some("1")));
+        assert_eq!(split("12"), numbers("12", None));
+        assert_eq!(release(""), None);
     }
 }

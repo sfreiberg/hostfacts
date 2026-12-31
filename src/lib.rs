@@ -44,7 +44,6 @@ use netbsd as platform;
 use windows as platform;
 
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr};
 
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
@@ -52,8 +51,8 @@ use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 pub use networking::{Interface, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
 
-/// Why the facts couldn't be gathered.
-#[derive(Debug)]
+/// Why facts couldn't be gathered.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(String);
 
 impl fmt::Display for Error {
@@ -95,6 +94,11 @@ pub struct Facts {
     /// `W3SVC`. Other systems don't list theirs yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub services: Option<Vec<String>>,
+    /// What went wrong gathering the facts that are left out because of it, as
+    /// opposed to those the host doesn't have. It isn't a fact, so it isn't
+    /// written out with them.
+    #[serde(skip)]
+    pub errors: Vec<Error>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -194,27 +198,20 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
     let mut system = System::new().map_err(|error| Error(error.to_string()))?;
     system.refresh_memory();
     system.refresh_cpu_list(CpuRefreshKind::nothing());
-    // A host that won't list its interfaces still has its other facts.
-    let networks = Networks::new_with_refreshed_list().ok();
-    let interfaces: Vec<_> = networks
-        .iter()
-        .flat_map(|networks| networks.iter())
-        .map(|(name, data)| {
+    let mut errors = Vec::new();
+    // A host that won't list its interfaces still has its other facts, and says
+    // so, as one with no addresses would look the same.
+    let networks = Networks::new_with_refreshed_list()
+        .map_err(|error| errors.push(Error(format!("listing the interfaces: {error}"))))
+        .ok();
+    let interfaces: Option<Vec<networking::Listed<'_>>> = networks.as_ref().map(|networks| {
+        let listed = networks.iter().map(|(name, data)| {
             let name = name.to_string_lossy().into_owned();
             (name, data.mac_address(), data.ip_networks())
-        })
-        .collect();
-    let version_six: Vec<(&str, Vec<Ipv6Addr>)> = interfaces
-        .iter()
-        .map(|(name, _, networks)| {
-            let addresses = networks.iter().filter_map(|network| match network.addr {
-                IpAddr::V6(address) => Some(address),
-                IpAddr::V4(_) => None,
-            });
-            (name.as_str(), addresses.collect())
-        })
-        .collect();
-    let privacy = platform::privacy_addresses(&version_six);
+        });
+        listed.collect()
+    });
+    let privacy = platform::privacy_addresses(interfaces.as_deref().unwrap_or_default());
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
     let board = Motherboard::new().ok();
@@ -232,7 +229,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
                 total_bytes: system.total_memory(),
             },
         },
-        networking: networking::gather(interfaces.into_iter(), &privacy, hostname, canonical),
+        networking: networking::gather(interfaces, &privacy, hostname, canonical),
         dmi: Dmi {
             manufacturer: product(sysinfo::Product::vendor_name()),
             product: Product {
@@ -246,6 +243,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             },
         },
         services: platform::services(),
+        errors,
     })
 }
 
@@ -267,14 +265,28 @@ mod tests {
     }
 
     #[test]
-    fn the_resolver_is_only_asked_when_wanted() {
-        let known = gather_with(Fqdn::Known("mail.example.com")).unwrap();
+    fn a_known_name_is_taken_without_asking_the_resolver() {
         let skipped = gather_with(Fqdn::Skip).unwrap();
-        // Neither took the resolver's word, so they agree on everything else.
-        assert_eq!(known.kernel, skipped.kernel);
-        assert_eq!(known.networking.hostname, skipped.networking.hostname);
+        let short = skipped.networking.hostname.clone().unwrap();
+
+        // This host's own name with a domain, which no resolver would give.
+        let own = format!("{short}.example.invalid");
+        let known = gather_with(Fqdn::Known(&own)).unwrap();
+        assert_eq!(known.networking.fqdn.as_deref(), Some(own.as_str()));
+        assert_eq!(known.networking.domain.as_deref(), Some("example.invalid"));
+
         // A name that isn't this host's is no more use than none.
-        assert_eq!(known.networking.fqdn, skipped.networking.fqdn);
+        let other = format!("not-{short}.example.invalid");
+        let known = gather_with(Fqdn::Known(&other)).unwrap();
+        assert_eq!(known.networking, skipped.networking);
+    }
+
+    #[test]
+    fn a_host_that_lists_its_interfaces_has_no_errors() {
+        let facts = gather_with(Fqdn::Skip).unwrap();
+        assert_eq!(facts.errors, []);
+        assert!(facts.networking.addresses.is_some());
+        assert!(facts.networking.interfaces.is_some());
     }
 
     #[test]

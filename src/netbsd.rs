@@ -6,7 +6,8 @@ use std::net::Ipv6Addr;
 use sysinfo::System;
 
 use crate::Processors;
-use crate::os::{Os, Release};
+use crate::networking::Listed;
+use crate::os::Os;
 use crate::unix::Topology;
 
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
@@ -18,7 +19,7 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
     Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
-        release: kernelrelease.and_then(Release::of),
+        release: kernelrelease.and_then(crate::unix::release),
         architecture: Some(crate::unix::architecture()),
         distro: None,
         macosx: None,
@@ -32,7 +33,7 @@ pub(crate) fn processors(system: &System) -> Processors {
 }
 
 /// Which addresses are privacy addresses isn't read yet, so none are left out.
-pub(crate) fn privacy_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+pub(crate) fn privacy_addresses(_interfaces: &[Listed<'_>]) -> BTreeSet<Ipv6Addr> {
     BTreeSet::new()
 }
 

@@ -19,10 +19,13 @@ pub struct Networking {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
     /// Every address, in order, without the ones that only mean something on the
-    /// host or its own link.
-    pub addresses: Vec<String>,
+    /// host or its own link. Left out if the interfaces couldn't be listed, which
+    /// the facts' `errors` then say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<Vec<String>>,
     /// Each interface that has such an address, by name.
-    pub interfaces: Vec<Interface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interfaces: Option<Vec<Interface>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -68,13 +71,19 @@ pub(crate) fn canonical_name(hostname: &str) -> Option<String> {
     receiver.recv_timeout(FQDN_LOOKUP_LIMIT).ok().flatten()
 }
 
-pub(crate) fn gather<'a>(
-    interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
+/// An interface as the system lists it: its name, its hardware address and each
+/// address it has.
+pub(crate) type Listed<'a> = (String, MacAddr, &'a [IpNetwork]);
+
+pub(crate) fn gather(
+    interfaces: Option<Vec<Listed<'_>>>,
     privacy: &BTreeSet<Ipv6Addr>,
     hostname: Option<&str>,
     canonical: Option<&str>,
 ) -> Networking {
-    let (addresses, interfaces) = addresses(interfaces, privacy);
+    let (addresses, interfaces) = interfaces
+        .map(|interfaces| addresses(interfaces.into_iter(), privacy))
+        .unzip();
     let (hostname, fqdn, domain) = names(hostname, canonical);
     Networking {
         hostname,
@@ -107,7 +116,9 @@ fn names(
         .map(spelled)
         .find(|name| domain_of(name).is_some());
     let domain = qualified.as_deref().and_then(domain_of);
-    let fqdn = qualified.or_else(|| short.clone());
+    // With no hostname to hold it against, the resolver's answer is all there is.
+    let unchecked = || canonical.filter(|_| short.is_none()).map(spelled);
+    let fqdn = qualified.or_else(|| short.clone()).or_else(unchecked);
     (short, fqdn, domain)
 }
 
@@ -204,6 +215,12 @@ mod tests {
         );
 
         assert_eq!(named(None, None), [None, None, None]);
+
+        // A host that won't say its name is taken at the resolver's word.
+        assert_eq!(
+            named(None, Some("Web-1.example.com.")),
+            [None, Some("web-1.example.com".to_string()), None]
+        );
     }
 
     fn network(text: &str) -> IpNetwork {
@@ -304,5 +321,18 @@ mod tests {
 
         assert_eq!(addresses, ["2001:db8::1"]);
         assert_eq!(interfaces, [interface("eth0", None, &["2001:db8::1/64"])]);
+    }
+
+    #[test]
+    fn a_host_whose_interfaces_could_not_be_listed_has_neither() {
+        let networking = gather(None, &BTreeSet::new(), Some("web-1"), None);
+        assert_eq!(networking.addresses, None);
+        assert_eq!(networking.interfaces, None);
+        assert_eq!(networking.hostname.as_deref(), Some("web-1"));
+
+        // One that has none says so.
+        let networking = gather(Some(Vec::new()), &BTreeSet::new(), Some("web-1"), None);
+        assert_eq!(networking.addresses, Some(Vec::new()));
+        assert_eq!(networking.interfaces, Some(Vec::new()));
     }
 }

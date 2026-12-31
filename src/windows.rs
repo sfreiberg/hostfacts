@@ -11,6 +11,7 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
 
+use crate::networking::Listed;
 use crate::os::{self, Os, Release, Windows};
 use crate::{Processors, said};
 
@@ -25,38 +26,91 @@ const PROCESSORS: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor";
 /// The first build of Windows 11, which still calls itself Windows 10.
 const FIRST_OF_ELEVEN: u32 = 22000;
 
+/// The first build of each server release, newest first.
+const SERVERS: [(u32, &str); 7] = [
+    (26100, "2025"),
+    (20348, "2022"),
+    (17763, "2019"),
+    (14393, "2016"),
+    (9600, "2012 R2"),
+    (9200, "2012"),
+    (7600, "2008 R2"),
+];
+
+/// The first build of each release for people, newest first.
+const CLIENTS: [(u32, &str); 5] = [
+    (FIRST_OF_ELEVEN, "11"),
+    (10240, "10"),
+    (9600, "8.1"),
+    (9200, "8"),
+    (7600, "7"),
+];
+
 pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
     let version = LOCAL_MACHINE.open(CURRENT_VERSION).ok();
     let recorded = |name: &str| said(version.as_ref()?.get_string(name).ok());
     let build = recorded("CurrentBuildNumber").and_then(|build| build.parse().ok());
-    let release = release(recorded("ProductName").as_deref(), build);
+    let product = recorded("ProductName");
+    let server = recorded("InstallationType").is_some_and(|kind| kind.starts_with("Server"));
+    let release = release(product.as_deref(), server, build);
     Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
-        release: release.as_deref().and_then(Release::of),
+        release: release.as_deref().map(whole),
         architecture: architecture().map(|reported| os::architecture(&reported)),
         distro: None,
         macosx: None,
         windows: Some(Windows {
-            product_name: said(System::long_os_version().ok()),
+            product_name: product.map(|product| product_name(&product, server, build)),
             display_version: recorded("DisplayVersion"),
         }),
     }
 }
 
-/// The release as facter has it: the year of a server, such as `2022` or
-/// `2012 R2`, and 10 or 11 otherwise, which only the build tells apart.
-fn release(product: Option<&str>, build: Option<u32>) -> Option<String> {
-    let mut words = product.unwrap_or_default().split_whitespace();
-    if words.any(|word| word == "Server") {
-        let year = words
-            .next()
-            .filter(|year| year.starts_with(|first: char| first.is_ascii_digit()))?;
-        let second = words.next().filter(|word| *word == "R2");
-        return Some(second.map_or_else(|| year.to_string(), |second| format!("{year} {second}")));
+/// A release that's one name, such as `2012 R2` or `8.1`, with no smaller part.
+fn whole(release: &str) -> Release {
+    Release {
+        full: release.to_string(),
+        major: release.to_string(),
+        minor: None,
     }
-    let eleven = build? >= FIRST_OF_ELEVEN;
-    Some(if eleven { "11" } else { "10" }.to_string())
+}
+
+/// The release as facter has it: the year of a server, such as `2022` or
+/// `2012 R2`, and the version of one for people, such as 11. A server says its
+/// year in its name, or its build does where the name has none. The others are
+/// only told apart by their build, as Windows 11 records itself as Windows 10.
+fn release(product: Option<&str>, server: bool, build: Option<u32>) -> Option<String> {
+    let mut words = product.unwrap_or_default().split_whitespace();
+    let named = words.any(|word| word == "Server");
+    if named || server {
+        let numbered = |word: &&str| word.starts_with(|first: char| first.is_ascii_digit());
+        if let Some(year) = words.next().filter(numbered) {
+            let second = words.next().filter(|word| *word == "R2");
+            return Some(
+                second.map_or_else(|| year.to_string(), |second| format!("{year} {second}")),
+            );
+        }
+        return since(&SERVERS, build?);
+    }
+    since(&CLIENTS, build?)
+}
+
+/// The newest release that a build is no older than.
+fn since(releases: &[(u32, &str)], build: u32) -> Option<String> {
+    let release = releases.iter().find(|(first, _)| build >= *first)?;
+    Some(release.1.to_string())
+}
+
+/// What Windows calls itself, such as `Windows 11 Pro`. Windows 11 still
+/// records itself as Windows 10, so its name is put right.
+fn product_name(recorded: &str, server: bool, build: Option<u32>) -> String {
+    let eleven = !server && build.is_some_and(|build| build >= FIRST_OF_ELEVEN);
+    if eleven {
+        recorded.replacen("Windows 10", "Windows 11", 1)
+    } else {
+        recorded.to_string()
+    }
 }
 
 /// The kernel's version with its build, such as `10.0.26100`.
@@ -211,7 +265,7 @@ fn is_service(kind: u32) -> bool {
 
 /// Windows marks a privacy address and one it made up to last the same way, so
 /// which are privacy addresses isn't read yet, and none are left out.
-pub(crate) fn privacy_addresses(_interfaces: &[(&str, Vec<Ipv6Addr>)]) -> BTreeSet<Ipv6Addr> {
+pub(crate) fn privacy_addresses(_interfaces: &[Listed<'_>]) -> BTreeSet<Ipv6Addr> {
     BTreeSet::new()
 }
 
@@ -221,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_servers_release_is_its_year() {
-        let of = |product: &str, build: u32| release(Some(product), Some(build));
+        let of = |product: &str, build: u32| release(Some(product), true, Some(build));
         assert_eq!(
             of("Windows Server 2022 Datacenter", 20348).as_deref(),
             Some("2022")
@@ -234,17 +288,61 @@ mod tests {
             of("Windows Server 2012 R2 Standard", 9600).as_deref(),
             Some("2012 R2")
         );
-        assert_eq!(of("Windows Server Datacenter", 20348), None);
+        // One whose name has no year is told by its build.
+        assert_eq!(
+            of("Windows Server Datacenter", 20348).as_deref(),
+            Some("2022")
+        );
+        assert_eq!(
+            of("Windows Server Standard", 17763).as_deref(),
+            Some("2019")
+        );
+        assert_eq!(
+            of("Windows Server Standard", 18363).as_deref(),
+            Some("2019")
+        );
+        // One that doesn't call itself a server, but is installed as one.
+        assert_eq!(of("Azure Stack HCI", 20348).as_deref(), Some("2022"));
+        assert_eq!(release(Some("Windows Server Datacenter"), true, None), None);
     }
 
     #[test]
     fn other_releases_are_told_apart_by_their_build() {
-        let of = |product: &str, build: u32| release(Some(product), Some(build));
+        let of = |product: &str, build: u32| release(Some(product), false, Some(build));
         // Windows 11 still records itself as Windows 10.
         assert_eq!(of("Windows 10 Pro", 26100).as_deref(), Some("11"));
         assert_eq!(of("Windows 10 Pro", 19045).as_deref(), Some("10"));
-        assert_eq!(release(None, Some(22000)).as_deref(), Some("11"));
-        assert_eq!(release(Some("Windows 10 Pro"), None), None);
+        assert_eq!(of("Windows 8.1 Pro", 9600).as_deref(), Some("8.1"));
+        assert_eq!(of("Windows 8 Pro", 9200).as_deref(), Some("8"));
+        assert_eq!(of("Windows 7 Professional", 7601).as_deref(), Some("7"));
+        // Older than any of them.
+        assert_eq!(of("Windows Vista", 6002), None);
+        assert_eq!(release(None, false, Some(22000)).as_deref(), Some("11"));
+        assert_eq!(release(Some("Windows 10 Pro"), false, None), None);
+    }
+
+    #[test]
+    fn a_release_is_one_name() {
+        let release = whole("2012 R2");
+        assert_eq!(
+            (release.full.as_str(), release.major.as_str()),
+            ("2012 R2", "2012 R2")
+        );
+        assert_eq!(whole("8.1").minor, None);
+    }
+
+    #[test]
+    fn windows_11_is_called_so() {
+        assert_eq!(
+            product_name("Windows 10 Pro", false, Some(26100)),
+            "Windows 11 Pro"
+        );
+        assert_eq!(
+            product_name("Windows 10 Pro", false, Some(19045)),
+            "Windows 10 Pro"
+        );
+        let server = "Windows Server 2025 Standard";
+        assert_eq!(product_name(server, true, Some(26100)), server);
     }
 
     #[test]
