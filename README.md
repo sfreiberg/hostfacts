@@ -8,7 +8,32 @@ names wherever they make sense.
 
 It's early days. Nothing is published yet, and fact names may still change.
 
-The aim is to support Linux, macOS, Windows, FreeBSD and NetBSD.
+It runs on Linux, macOS, Windows, FreeBSD and NetBSD. So far only the library
+exists. The command-line tool comes next.
+
+## Using the library
+
+```rust
+let facts = hostfacts::gather()?;
+println!("{} {}", facts.kernel, facts.os.architecture.unwrap_or_default());
+```
+
+`Facts` implements `serde::Serialize`, so it can be written out as JSON or
+anything else serde supports. To see everything for the machine you're on:
+
+```
+cargo run --example facts
+```
+
+## Where it differs from facter
+
+- `os.architecture` is always `x86_64` or `arm64`, whatever the system calls it.
+- `processors.models` lists each model once, and `processors.physical_cores`
+  counts the cores of all processors together.
+- `networking.interfaces` is a list, because interface names can contain dots.
+  `networking.addresses` lists every address the host has.
+- Sizes are given in bytes only.
+- `services` lists the installed Windows services. facter has no such fact.
 
 ## License
 

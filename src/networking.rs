@@ -1,0 +1,284 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use dns_lookup::{AddrInfoHints, getaddrinfo};
+use serde::Serialize;
+use sysinfo::{IpNetwork, MacAddr};
+
+/// The host's names and every address it has.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Networking {
+    /// The short name, in lower case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    /// The name with its domain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fqdn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Every address, in order, without the ones that only mean something on the
+    /// host or its own link.
+    pub addresses: Vec<String>,
+    /// Each interface that has such an address, by name.
+    pub interfaces: Vec<Interface>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Interface {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// Each address with the size of its network, such as `192.168.0.5/24`.
+    pub addresses: Vec<String>,
+}
+
+/// Asks for the canonical name. The value is the same on every platform we build for.
+const AI_CANONNAME: i32 = 2;
+
+/// How long the resolver gets before the host is left with its short name.
+const FQDN_LOOKUP_LIMIT: Duration = Duration::from_secs(2);
+
+/// The part of a hostname before the first dot, which is what hosts are called. It's
+/// in lower case, as names are in DNS, so it's spelled the same as the `fqdn`.
+pub fn short_name(hostname: &str) -> String {
+    hostname
+        .split('.')
+        .next()
+        .unwrap_or(hostname)
+        .to_lowercase()
+}
+
+/// What the resolver calls this host, as `hostname -f` finds out. It can hang on a
+/// broken resolver, so it gets its own thread and a time limit.
+pub(crate) fn canonical_name(hostname: &str) -> Option<String> {
+    let (sender, receiver) = mpsc::channel();
+    let hostname = hostname.to_string();
+    std::thread::spawn(move || {
+        let hints = AddrInfoHints {
+            flags: AI_CANONNAME,
+            address: 0,
+            socktype: 0,
+            protocol: 0,
+        };
+        let found = getaddrinfo(Some(&hostname), None, Some(hints))
+            .ok()
+            .and_then(|mut found| found.find_map(|info| info.ok()?.canonname));
+        sender.send(found).ok();
+    });
+    receiver.recv_timeout(FQDN_LOOKUP_LIMIT).ok().flatten()
+}
+
+pub(crate) fn gather<'a>(
+    interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
+    hostname: Option<&str>,
+    canonical: Option<&str>,
+) -> Networking {
+    let (addresses, interfaces) = addresses(interfaces);
+    let (hostname, fqdn, domain) = names(hostname, canonical);
+    Networking {
+        hostname,
+        fqdn,
+        domain,
+        addresses,
+        interfaces,
+    }
+}
+
+/// The host's names, as facter calls them: `hostname` is the short name, `fqdn` the
+/// name with its domain, and `domain` the rest. Without a resolver answer, a hostname
+/// that already has dots in it is its own fully qualified name.
+fn names(
+    hostname: Option<&str>,
+    canonical: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let short = hostname.map(short_name);
+    let qualified = |name: &&str| name.contains('.');
+    let fqdn = canonical
+        .filter(qualified)
+        .or_else(|| hostname.filter(qualified))
+        .or(short.as_deref())
+        .map(|name| name.trim_end_matches('.').to_lowercase());
+    let domain = match (&fqdn, &short) {
+        (Some(fqdn), Some(short)) => fqdn
+            .strip_prefix(short.as_str())
+            .and_then(|rest| rest.strip_prefix('.'))
+            .map(str::to_string),
+        _ => None,
+    };
+    (short, fqdn, domain)
+}
+
+/// Loopback is the same everywhere. Link-local addresses are plentiful, can change with
+/// each reboot or VPN connection, and whoever keeps a history would record every change.
+fn reachable(address: IpAddr) -> bool {
+    let link_local = match address {
+        IpAddr::V4(address) => address.is_link_local(),
+        IpAddr::V6(address) => address.is_unicast_link_local(),
+    };
+    !address.is_loopback() && !link_local
+}
+
+/// Every address this host has, and where each one is. Addresses that only mean
+/// something on the host or its own link are left out, along with any interface
+/// that has nothing else.
+fn addresses<'a>(
+    interfaces: impl Iterator<Item = (String, MacAddr, &'a [IpNetwork])>,
+) -> (Vec<String>, Vec<Interface>) {
+    let mut addresses = BTreeSet::new();
+    let mut described = BTreeMap::new();
+    for (name, mac, networks) in interfaces {
+        let networks: BTreeSet<String> = networks
+            .iter()
+            .filter(|network| reachable(network.addr))
+            .inspect(|network| {
+                addresses.insert(network.addr.to_string());
+            })
+            .map(ToString::to_string)
+            .collect();
+        if !networks.is_empty() {
+            let interface = Interface {
+                name: name.clone(),
+                mac: (!mac.is_unspecified()).then(|| mac.to_string()),
+                addresses: networks.into_iter().collect(),
+            };
+            described.insert(name, interface);
+        }
+    }
+    (
+        addresses.into_iter().collect(),
+        described.into_values().collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(hostname: Option<&str>, canonical: Option<&str>) -> [Option<String>; 3] {
+        let (hostname, fqdn, domain) = names(hostname, canonical);
+        [hostname, fqdn, domain]
+    }
+
+    fn all(hostname: &str, fqdn: &str, domain: Option<&str>) -> [Option<String>; 3] {
+        [Some(hostname), Some(fqdn), domain].map(|name| name.map(String::from))
+    }
+
+    #[test]
+    fn names_follow_facter() {
+        assert_eq!(
+            named(Some("web-1"), Some("web-1.example.com")),
+            all("web-1", "web-1.example.com", Some("example.com"))
+        );
+
+        // A hostname that was set fully qualified is its own answer, and every
+        // name is spelled one way.
+        assert_eq!(
+            named(Some("Web-1.Example.com"), None),
+            all("web-1", "web-1.example.com", Some("example.com"))
+        );
+
+        // Nothing from the resolver, and nothing to add.
+        assert_eq!(
+            named(Some("web-1"), Some("web-1")),
+            all("web-1", "web-1", None)
+        );
+        assert_eq!(named(Some("web-1"), None), all("web-1", "web-1", None));
+
+        // The resolver knows the host by another name, which isn't its domain.
+        assert_eq!(
+            named(Some("web-1"), Some("alias.example.net.")),
+            all("web-1", "alias.example.net", None)
+        );
+
+        assert_eq!(named(None, None), [None, None, None]);
+    }
+
+    fn network(text: &str) -> IpNetwork {
+        let (addr, prefix) = text.split_once('/').unwrap();
+        IpNetwork {
+            addr: addr.parse().unwrap(),
+            prefix: prefix.parse().unwrap(),
+        }
+    }
+
+    fn interface(name: &str, mac: Option<&str>, addresses: &[&str]) -> Interface {
+        Interface {
+            name: name.to_string(),
+            mac: mac.map(String::from),
+            addresses: addresses
+                .iter()
+                .map(|address| (*address).to_string())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn lists_every_address_and_where_it_is() {
+        let mac: MacAddr = "aa:bb:cc:dd:ee:ff".parse().unwrap();
+        let wired = [network("192.168.0.5/24"), network("fd00::5/64")];
+        let wifi = [network("10.0.0.9/16")];
+        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
+            ("wifi0".to_string(), MacAddr::UNSPECIFIED, &wifi),
+            ("eth0".to_string(), mac, &wired),
+        ];
+
+        let (addresses, interfaces) = addresses(interfaces.into_iter());
+
+        assert_eq!(addresses, ["10.0.0.9", "192.168.0.5", "fd00::5"]);
+        assert_eq!(
+            interfaces,
+            [
+                interface(
+                    "eth0",
+                    Some("aa:bb:cc:dd:ee:ff"),
+                    &["192.168.0.5/24", "fd00::5/64"]
+                ),
+                interface("wifi0", None, &["10.0.0.9/16"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn loopback_and_interfaces_with_no_address_are_left_out() {
+        let loopback = [network("127.0.0.1/8"), network("::1/128")];
+        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
+            ("lo".to_string(), MacAddr::UNSPECIFIED, &loopback),
+            ("eth1".to_string(), MacAddr::UNSPECIFIED, &[]),
+        ];
+
+        let (addresses, interfaces) = addresses(interfaces.into_iter());
+
+        assert!(addresses.is_empty());
+        assert!(interfaces.is_empty());
+    }
+
+    #[test]
+    fn link_local_addresses_are_left_out() {
+        let tunnel = [network("fe80::1/64"), network("169.254.3.4/16")];
+        let wired = [network("fe80::2/64"), network("192.168.0.5/24")];
+        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
+            ("utun0".to_string(), MacAddr::UNSPECIFIED, &tunnel),
+            ("eth0".to_string(), MacAddr::UNSPECIFIED, &wired),
+        ];
+
+        let (addresses, interfaces) = addresses(interfaces.into_iter());
+
+        assert_eq!(addresses, ["192.168.0.5"]);
+        assert_eq!(interfaces, [interface("eth0", None, &["192.168.0.5/24"])]);
+    }
+
+    #[test]
+    fn an_address_on_two_interfaces_is_listed_once() {
+        let shared = [network("10.0.0.1/24")];
+        let interfaces: [(String, MacAddr, &[IpNetwork]); 2] = [
+            ("eth0".to_string(), MacAddr::UNSPECIFIED, &shared),
+            ("eth1".to_string(), MacAddr::UNSPECIFIED, &shared),
+        ];
+
+        let (addresses, _) = addresses(interfaces.into_iter());
+
+        assert_eq!(addresses, ["10.0.0.1"]);
+    }
+}
