@@ -43,13 +43,13 @@ impl Status {
 
     fn meaning(self) -> &'static str {
         match self {
-            Self::Complete => "every fact was gathered and printed",
+            Self::Complete => "everything asked for was printed",
             Self::NothingGathered => "no facts could be gathered",
             Self::BadArguments => "the arguments or the filter made no sense",
             Self::SomeFactsMissing => "some facts couldn't be gathered, and the rest were printed",
-            Self::NotWritten => "the facts were gathered but couldn't be written out",
+            Self::NotWritten => "what was asked for couldn't be written out",
             Self::FilterFailed => "the filter failed on these facts",
-            Self::ReaderLeft => "whatever was reading the facts stopped before the end",
+            Self::ReaderLeft => "whatever was reading stopped before the end",
         }
     }
 

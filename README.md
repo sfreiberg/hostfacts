@@ -56,17 +56,20 @@ is what a shell script wants:
 major=$(hostfacts -r .os.release.major)
 ```
 
+`hostfacts version` prints the version, the commit it was built from, the Rust
+compiler that built it, and when. It takes `-o` too.
+
 Its exit status says how it went:
 
 | Status | Meaning |
 |---|---|
-| 0 | Every fact was gathered and printed. |
+| 0 | Everything asked for was printed. |
 | 1 | No facts could be gathered. |
 | 2 | The arguments or the filter made no sense. |
 | 3 | Some facts couldn't be gathered, and the rest were printed. |
-| 4 | The facts were gathered but couldn't be written out. |
+| 4 | What was asked for couldn't be written out. |
 | 5 | The filter failed on these facts. |
-| 141 | Whatever was reading the facts stopped before the end. |
+| 141 | Whatever was reading stopped before the end. |
 
 ## Using the library
 
