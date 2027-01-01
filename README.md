@@ -35,16 +35,19 @@ reader of the older YAML 1.1, such as Ruby's, takes a few more shapes for
 numbers, `1,000` and `02:00` among them. No fact has those shapes today, but an
 interface or a service could be named so. JSON has no such doubt.
 
+`hostfacts version` prints the version, the commit it was built from, the Rust
+compiler that built it, and when. It takes `-o` too.
+
 Its exit status says how it went:
 
 | Status | Meaning |
 |---|---|
-| 0 | Every fact was gathered and printed. |
+| 0 | Everything asked for was printed. |
 | 1 | No facts could be gathered. |
 | 2 | The arguments made no sense. |
 | 3 | Some facts couldn't be gathered, and the rest were printed. |
-| 4 | The facts were gathered but couldn't be written out. |
-| 141 | Whatever was reading the facts stopped before the end. |
+| 4 | What was asked for couldn't be written out. |
+| 141 | Whatever was reading stopped before the end. |
 
 ## Using the library
 

@@ -103,7 +103,7 @@ fn it_says_how_it_is_used() {
     // What it's for, and what its exit status means.
     assert!(help.contains("Prints facts about this machine"), "{help}");
     for status in [
-        "  0  every fact",
+        "  0  everything asked",
         "  2  the arguments",
         "  3  some facts",
         "141  whatever",
@@ -111,6 +111,43 @@ fn it_says_how_it_is_used() {
         assert!(help.contains(status), "{status} in {help}");
     }
     assert!(help.contains("Usage: hostfacts"), "{help}");
+    // And what else it can be asked for.
+    assert!(help.contains("version  Print the version"), "{help}");
+}
+
+#[test]
+fn it_says_what_build_it_is() {
+    let output = hostfacts(&["version"]);
+    assert!(output.status.success());
+    let yaml = printed(&output);
+    let first = yaml.lines().next().unwrap();
+    assert!(first.starts_with("version: "), "{first}");
+    assert!(first.contains(env!("CARGO_PKG_VERSION")), "{first}");
+    assert!(
+        yaml.lines().any(|line| line.starts_with("rustc: ")),
+        "{yaml}"
+    );
+    assert!(
+        yaml.lines().any(|line| line.starts_with("built: ")),
+        "{yaml}"
+    );
+
+    // In the other format, before the command or after it.
+    for arguments in [["version", "-o", "json"], ["-o", "json", "version"]] {
+        let build: serde_json::Value =
+            serde_json::from_str(&printed(&hostfacts(&arguments))).unwrap();
+        assert_eq!(build["version"], env!("CARGO_PKG_VERSION"));
+        assert!(build["rustc"].is_string() && build["built"].is_string());
+        // The facts aren't printed with it.
+        assert!(build.get("kernel").is_none());
+    }
+}
+
+#[test]
+fn a_command_it_does_not_have_is_refused() {
+    let output = hostfacts(&["no-such-command"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
 }
 
 #[test]

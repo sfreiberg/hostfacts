@@ -2,47 +2,62 @@
 
 mod output;
 mod status;
+mod version;
 
 use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use hostfacts::Facts;
+use serde::Serialize;
 
 use crate::output::Format;
 use crate::status::Status;
+use crate::version::BuildInfo;
 
 /// Prints facts about this machine: its system, processors, memory, names,
 /// addresses and hardware.
 #[derive(Debug, Parser)]
 #[command(name = "hostfacts", version, after_help = Status::table())]
 struct Arguments {
-    /// The format to print the facts in. If it's given more than once, the
-    /// last one counts
+    /// The format to print in. If it's given more than once, the last one
+    /// counts
     #[arg(
         short,
         long,
+        global = true,
         value_enum,
         value_name = "FORMAT",
         default_value_t = Format::Yaml,
         overrides_with = "output"
     )]
     output: Format,
+    /// What to print, which is the facts unless something else is asked for.
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+enum Command {
+    /// Print the version, the commit it was built from, the Rust compiler that
+    /// built it, and when
+    Version,
 }
 
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let status = match hostfacts::gather() {
-        Ok(facts) => report(
-            &facts,
-            arguments.output,
-            &mut io::stdout().lock(),
-            &mut io::stderr().lock(),
-        ),
-        Err(error) => {
-            complain(&mut io::stderr().lock(), &error.to_string());
-            Status::NothingGathered
+    let (output, complaints) = (&mut io::stdout().lock(), &mut io::stderr().lock());
+    let status = match arguments.command {
+        Some(Command::Version) => {
+            print(&BuildInfo::current(), arguments.output, output, complaints)
         }
+        None => match hostfacts::gather() {
+            Ok(facts) => report(&facts, arguments.output, output, complaints),
+            Err(error) => {
+                complain(complaints, &error.to_string());
+                Status::NothingGathered
+            }
+        },
     };
     status.into()
 }
@@ -59,14 +74,26 @@ fn report(
     for error in &facts.errors {
         complain(complaints, &error.to_string());
     }
-    match output::write(facts, format, output) {
-        Ok(()) if facts.errors.is_empty() => Status::Complete,
-        Ok(()) => Status::SomeFactsMissing,
+    match print(facts, format, output, complaints) {
+        Status::Complete if !facts.errors.is_empty() => Status::SomeFactsMissing,
+        status => status,
+    }
+}
+
+/// Prints something to `output`, and gives the status to exit with.
+fn print(
+    printed: &impl Serialize,
+    format: Format,
+    output: &mut impl Write,
+    complaints: &mut impl Write,
+) -> Status {
+    match output::write(printed, format, output) {
+        Ok(()) => Status::Complete,
         // Whatever was reading has gone, as `head` does once it has enough.
         // That's nothing to complain of, but not everything was read.
         Err(error) if error.kind() == ErrorKind::BrokenPipe => Status::ReaderLeft,
         Err(error) => {
-            complain(complaints, &format!("writing the facts: {error}"));
+            complain(complaints, &format!("writing it out: {error}"));
             Status::NotWritten
         }
     }
@@ -138,6 +165,40 @@ mod tests {
     }
 
     #[test]
+    fn the_version_is_asked_for_by_name_in_either_format() {
+        let parsed = |arguments: &[&str]| {
+            let arguments = Arguments::parse_from(arguments);
+            (arguments.command, arguments.output)
+        };
+        assert_eq!(parsed(&["hostfacts"]), (None, Format::Yaml));
+        assert_eq!(
+            parsed(&["hostfacts", "version"]),
+            (Some(Command::Version), Format::Yaml)
+        );
+        // The format can be given before it or after.
+        let json = (Some(Command::Version), Format::Json);
+        assert_eq!(parsed(&["hostfacts", "version", "-o", "json"]), json);
+        assert_eq!(parsed(&["hostfacts", "-o", "json", "version"]), json);
+        assert!(Arguments::try_parse_from(["hostfacts", "no-such-command"]).is_err());
+    }
+
+    #[test]
+    fn the_version_is_printed_as_the_facts_are() {
+        let build = BuildInfo::current();
+        let (mut output, mut complaints) = (Vec::new(), Vec::new());
+        let status = print(&build, Format::Json, &mut output, &mut complaints);
+        assert_eq!(status, Status::Complete);
+        let printed: serde_json::Value = serde_json::from_str(&text(output)).unwrap();
+        assert_eq!(printed["version"], build.version);
+        assert_eq!(printed["rustc"].as_str(), build.rustc);
+        assert!(complaints.is_empty());
+
+        let mut gone = Broken(ErrorKind::BrokenPipe);
+        let status = print(&build, Format::Yaml, &mut gone, &mut complaints);
+        assert_eq!(status, Status::ReaderLeft);
+    }
+
+    #[test]
     fn a_format_it_does_not_have_is_refused() {
         assert!(Arguments::try_parse_from(["hostfacts", "-o", "toml"]).is_err());
         assert!(Arguments::try_parse_from(["hostfacts", "-o"]).is_err());
@@ -190,7 +251,7 @@ mod tests {
         assert_eq!(status, Status::NotWritten);
         let complaint = text(complaints);
         assert!(
-            complaint.starts_with("hostfacts: writing the facts: "),
+            complaint.starts_with("hostfacts: writing it out: "),
             "{complaint}"
         );
     }
