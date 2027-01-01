@@ -150,7 +150,8 @@ impl Signs {
     /// Google's machines say so in their firmware, and a zone of illumos that
     /// passes for Linux says so where the kernel's version would be.
     fn by_firmware(&self) -> Option<&'static str> {
-        if self.bios_vendor.as_deref()?.contains("Google") {
+        let google = |vendor: &String| vendor.contains("Google");
+        if self.bios_vendor.as_ref().is_some_and(google) {
             return Some("gce");
         }
         (self.kernel_version.as_deref() == Some("BrandZ virtual linux")).then_some("illumos-lx")
