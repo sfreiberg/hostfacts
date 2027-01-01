@@ -55,11 +55,20 @@ pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
 
 /// Why facts couldn't be gathered.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error(String);
+#[non_exhaustive]
+pub enum Error {
+    /// The system wouldn't describe itself, so there are no facts at all.
+    System(String),
+    /// The interfaces couldn't be listed, so `networking` has none of them.
+    Interfaces(String),
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "gathering facts: {}", self.0)
+        match self {
+            Self::System(why) => write!(formatter, "gathering facts: {why}"),
+            Self::Interfaces(why) => write!(formatter, "listing the interfaces: {why}"),
+        }
     }
 }
 
@@ -195,7 +204,7 @@ pub(crate) fn said(value: Option<String>) -> Option<String> {
 
 /// Everything but asking the resolver what the host is called.
 fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts, Error> {
-    let mut system = System::new().map_err(|error| Error(error.to_string()))?;
+    let mut system = System::new().map_err(|error| Error::System(error.to_string()))?;
     system.refresh_memory();
     system.refresh_cpu_list(CpuRefreshKind::nothing());
     let mut errors = Vec::new();
@@ -204,7 +213,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
     let networks = match Networks::new_with_refreshed_list() {
         Ok(networks) => Some(networks),
         Err(error) => {
-            errors.push(Error(format!("listing the interfaces: {error}")));
+            errors.push(Error::Interfaces(error.to_string()));
             None
         }
     };
@@ -215,7 +224,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
     Ok(Facts {
         kernel: platform::KERNEL,
         kernelmajversion: kernelversion.as_deref().map(os::major_version),
-        os: platform::os(kernelrelease.as_deref()),
+        os: platform::os(),
         kernelrelease,
         kernelversion,
         processors: platform::processors(&system),

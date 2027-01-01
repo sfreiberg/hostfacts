@@ -44,7 +44,7 @@ const CLIENTS: [(u32, &str); 5] = [
     (7600, "7"),
 ];
 
-pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
+pub(crate) fn os() -> Os {
     let version = LOCAL_MACHINE.open(CURRENT_VERSION).ok();
     let recorded = |name: &str| said(version.as_ref()?.get_string(name).ok());
     let build = recorded("CurrentBuildNumber").and_then(|build| build.parse().ok());
@@ -219,8 +219,11 @@ fn sockets() -> Option<usize> {
 
 /// How many records there are, each saying its own length in its second number.
 fn record_count(mut records: &[u8]) -> usize {
+    /// Where a record's length is, after the number saying what it's about.
+    const SIZE: std::ops::Range<usize> = 4..8;
+
     let mut count = 0;
-    while let Some(size) = records.get(4..8) {
+    while let Some(size) = records.get(SIZE) {
         let size = u32::from_ne_bytes([size[0], size[1], size[2], size[3]]) as usize;
         if size == 0 || size > records.len() {
             break;
@@ -381,7 +384,7 @@ mod tests {
     fn windows_says_what_it_is() {
         assert!(kernel_release().unwrap().starts_with("10."));
         assert!(!services().unwrap().is_empty());
-        let os = os(None);
+        let os = os();
         assert!(os.release.is_some());
         assert!(os.architecture.is_some());
     }

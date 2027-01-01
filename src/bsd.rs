@@ -2,6 +2,7 @@
 
 use std::net::Ipv4Addr;
 
+use crate::leases::Folders;
 use crate::os::Os;
 
 /// The system's release is its kernel's, such as `14.1-RELEASE` or `10.0`.
@@ -20,7 +21,11 @@ pub(crate) fn os(kernel: &str, kernelrelease: Option<&str>) -> Os {
 /// The DHCP server an interface's address came from, from the leases `dhclient`
 /// or `dhcpcd` keeps.
 pub(crate) fn dhcp_server(interface: &str, _addresses: &[Ipv4Addr]) -> Option<Ipv4Addr> {
-    crate::leases::server(interface, &["/var/db/"], &["/var/db/dhcpcd/"])
+    let folders = Folders {
+        dhclient: &["/var/db/"],
+        dhcpcd: &["/var/db/dhcpcd/"],
+    };
+    crate::leases::server(interface, &folders)
 }
 
 #[cfg(test)]

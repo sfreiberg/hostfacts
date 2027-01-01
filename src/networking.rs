@@ -34,11 +34,11 @@ pub struct Networking {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Interface {
     /// Each IPv4 address it has.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bindings: Option<Vec<Binding>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<Binding>,
     /// Each IPv6 address it has.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bindings6: Option<Vec<Binding6>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bindings6: Vec<Binding6>,
     #[serde(flatten)]
     pub known_by: KnownBy,
 }
@@ -46,8 +46,8 @@ pub struct Interface {
 impl Interface {
     /// Every address it has, of either kind.
     pub fn addresses(&self) -> impl Iterator<Item = IpAddr> {
-        let four = self.bindings.iter().flatten();
-        let six = self.bindings6.iter().flatten();
+        let four = self.bindings.iter();
+        let six = self.bindings6.iter();
         four.map(|binding| IpAddr::V4(binding.address))
             .chain(six.map(|binding| IpAddr::V6(binding.address)))
     }
@@ -291,8 +291,8 @@ fn interface_from(
     };
     Interface {
         known_by,
-        bindings: (!bindings.is_empty()).then_some(bindings),
-        bindings6: (!bindings6.is_empty()).then_some(bindings6),
+        bindings,
+        bindings6,
     }
 }
 
@@ -499,15 +499,15 @@ mod tests {
 
         assert_eq!(
             eth0.bindings,
-            Some(vec![Binding {
+            vec![Binding {
                 address: four("192.168.0.5"),
                 netmask: four("255.255.255.0"),
                 network: four("192.168.0.0"),
-            }])
+            }]
         );
         assert_eq!(
             eth0.bindings6,
-            Some(vec![
+            vec![
                 Binding6 {
                     address: six("2001:db8:1:2::5"),
                     netmask: six("ffff:ffff:ffff:ffff::"),
@@ -520,7 +520,7 @@ mod tests {
                     network: six("fe80::"),
                     scope6: "link".to_string(),
                 },
-            ])
+            ]
         );
         // They're in order, and it's known by the ones that reach furthest.
         let known_by = &eth0.known_by;
@@ -554,7 +554,7 @@ mod tests {
             &no_dhcp,
         );
         let eth1 = &interfaces["eth1"];
-        assert_eq!((&eth1.bindings, &eth1.bindings6), (&None, &None));
+        assert!(eth1.bindings.is_empty() && eth1.bindings6.is_empty());
         assert_eq!(eth1.known_by.ip, None);
         assert_eq!(eth1.known_by.mac.as_deref(), Some("aa:bb:cc:dd:ee:01"));
     }

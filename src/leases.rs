@@ -4,27 +4,37 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-/// From `dhclient`'s leases, then `dhcpcd`'s, in the folders each keeps them in.
-pub(crate) fn server(interface: &str, dhclient: &[&str], dhcpcd: &[&str]) -> Option<Ipv4Addr> {
-    let from_dhclient = || {
-        let kept = dhclient.iter().flat_map(|folder| files(folder));
-        let leases = kept.filter(|(name, _)| name.contains("dhclient") && name.contains(".lease"));
-        let mut servers = leases.filter_map(|(_, path)| {
-            dhclient_server(&std::fs::read_to_string(path).ok()?, interface)
-        });
-        servers.next()
-    };
-    let from_dhcpcd = || {
-        // One for each wireless network is kept as `wlan0-name.lease`.
-        let wired = format!("{interface}.lease");
-        let wireless = format!("{interface}-");
-        let kept = dhcpcd.iter().flat_map(|folder| files(folder));
-        let mut leases = kept.filter(|(name, _)| {
-            *name == wired || (name.starts_with(&wireless) && name.ends_with(".lease"))
-        });
-        leases.find_map(|(_, path)| dhcpcd_server(&std::fs::read(path).ok()?))
-    };
-    from_dhclient().or_else(from_dhcpcd)
+/// The folders each DHCP client keeps its leases in on a system.
+pub(crate) struct Folders {
+    pub(crate) dhclient: &'static [&'static str],
+    pub(crate) dhcpcd: &'static [&'static str],
+}
+
+/// From `dhclient`'s leases, then `dhcpcd`'s.
+pub(crate) fn server(interface: &str, folders: &Folders) -> Option<Ipv4Addr> {
+    from_dhclient(interface, folders.dhclient).or_else(|| from_dhcpcd(interface, folders.dhcpcd))
+}
+
+/// `dhclient` keeps every interface's leases together, in files such as
+/// `dhclient.leases` and `dhclient-eth0.lease`.
+fn from_dhclient(interface: &str, folders: &[&str]) -> Option<Ipv4Addr> {
+    let kept = folders.iter().flat_map(|folder| files(folder));
+    let leases = kept.filter(|(name, _)| name.contains("dhclient") && name.contains(".lease"));
+    let mut servers = leases
+        .filter_map(|(_, path)| dhclient_server(&std::fs::read_to_string(path).ok()?, interface));
+    servers.next()
+}
+
+/// `dhcpcd` keeps a file for each interface, and for each wireless network one
+/// such as `wlan0-name.lease`.
+fn from_dhcpcd(interface: &str, folders: &[&str]) -> Option<Ipv4Addr> {
+    let wired = format!("{interface}.lease");
+    let wireless = format!("{interface}-");
+    let kept = folders.iter().flat_map(|folder| files(folder));
+    let mut leases = kept.filter(|(name, _)| {
+        *name == wired || (name.starts_with(&wireless) && name.ends_with(".lease"))
+    });
+    leases.find_map(|(_, path)| dhcpcd_server(&std::fs::read(path).ok()?))
 }
 
 /// Each file in a folder, by name, in order.
@@ -69,15 +79,18 @@ fn dhclient_server(leases: &str, interface: &str) -> Option<Ipv4Addr> {
 /// arrived: 236 bytes, four that mark what follows, then options that each say
 /// their kind and length.
 fn dhcpcd_server(message: &[u8]) -> Option<Ipv4Addr> {
+    /// How long the message is before the mark.
+    const HEADER: usize = 236;
     const OPTIONS_MARK: [u8; 4] = [99, 130, 83, 99];
+    const OPTIONS: usize = HEADER + OPTIONS_MARK.len();
     const PADDING: u8 = 0;
     const END: u8 = 255;
     const SERVER: u8 = 54;
 
-    if message.get(236..240)? != OPTIONS_MARK {
+    if message.get(HEADER..OPTIONS)? != OPTIONS_MARK {
         return None;
     }
-    let mut options = message.get(240..)?;
+    let mut options = message.get(OPTIONS..)?;
     loop {
         match *options.first()? {
             PADDING => options = &options[1..],
@@ -148,9 +161,10 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_not_there_has_no_leases() {
-        assert_eq!(
-            server("eth0", &["/no/such/folder/"], &["/no/such/folder/"]),
-            None
-        );
+        let nowhere = Folders {
+            dhclient: &["/no/such/folder/"],
+            dhcpcd: &["/no/such/folder/"],
+        };
+        assert_eq!(server("eth0", &nowhere), None);
     }
 }

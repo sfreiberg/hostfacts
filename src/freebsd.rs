@@ -11,8 +11,8 @@ pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "FreeBSD";
 
-pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
-    crate::bsd::os(KERNEL, kernelrelease)
+pub(crate) fn os() -> Os {
+    crate::bsd::os(KERNEL, kernel_release().as_deref())
 }
 
 /// The kernel says how many threads each core has. It only says how many
@@ -32,7 +32,7 @@ mod tests {
 
     #[test]
     fn the_release_is_the_kernels_with_its_branch() {
-        let os = os(Some("14.1-RELEASE"));
+        let os = crate::bsd::os(KERNEL, Some("14.1-RELEASE"));
         let release = os.release.unwrap();
         assert_eq!(release.full, "14.1-RELEASE");
         assert_eq!(

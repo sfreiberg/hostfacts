@@ -15,11 +15,11 @@ pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 pub(crate) const KERNEL: &str = "Darwin";
 
 /// The release is Darwin's, and the version people know is under `macosx`.
-pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
+pub(crate) fn os() -> Os {
     Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
-        release: kernelrelease.and_then(crate::unix::release),
+        release: kernel_release().as_deref().and_then(crate::unix::release),
         architecture: Some(architecture()),
         distro: None,
         macosx: Some(Macosx {
