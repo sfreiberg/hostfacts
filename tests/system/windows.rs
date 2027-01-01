@@ -99,7 +99,8 @@ fn the_default_route_leaves_by_the_primary_interface() {
     // The default route with the least to pay, counting the interface's own
     // cost, as Windows chooses between them.
     let routes = powershell(
-        "Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | \
+        "Get-NetRoute -AddressFamily IPv4 | \
+         Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } | \
          Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | \
          Select-Object -First 1 -ExpandProperty InterfaceAlias",
     );
