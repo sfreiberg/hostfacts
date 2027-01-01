@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "What a host is: its system, processors, memory, names, addresses and hardware, named as facter names them"
+description = "What a host is: its system, processors, memory, names, addresses, hardware and mounts, named as facter names them"
 keywords = ["facts", "facter", "system", "inventory"]
 categories = ["os"]
 

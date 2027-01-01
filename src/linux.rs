@@ -1,9 +1,12 @@
 //! Linux, which says what distribution it is in its `os-release` file.
 
 mod dhcp;
+mod limited;
+mod mounts;
 mod os_release;
 mod privacy;
 mod route;
+mod space;
 mod topology;
 
 use sysinfo::System;
@@ -13,6 +16,7 @@ use crate::os::Os;
 
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 pub(crate) use dhcp::dhcp_servers;
+pub(crate) use mounts::mounts;
 pub(crate) use privacy::privacy_addresses;
 pub(crate) use route::route_interface;
 

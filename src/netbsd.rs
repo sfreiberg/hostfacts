@@ -6,15 +6,71 @@ use std::net::{IpAddr, Ipv6Addr};
 use sysinfo::System;
 
 use crate::Processors;
+use crate::bsd_mounts::{self, Listed as ListedMount, bit, text};
+use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
-use crate::unix::Topology;
+use crate::unix::{Topology, unsigned};
 
 pub(crate) use crate::bsd::dhcp_servers;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "NetBSD";
+
+/// The bit set on the root's mount, which `libc` has no name for.
+const ROOTFS: u64 = 0x4000;
+
+/// What's set on NetBSD's mounts, worded as facter words them for the BSDs.
+fn mount_options() -> Vec<(u64, &'static str)> {
+    vec![
+        (bit(libc::MNT_RDONLY), "read-only"),
+        (bit(libc::MNT_SYNCHRONOUS), "synchronous"),
+        (bit(libc::MNT_NOEXEC), "noexec"),
+        (bit(libc::MNT_NOSUID), "nosuid"),
+        (bit(libc::MNT_UNION), "union"),
+        (bit(libc::MNT_ASYNC), "asynchronous"),
+        (bit(libc::MNT_EXPORTED), "exported"),
+        (bit(libc::MNT_LOCAL), "local"),
+        (bit(libc::MNT_QUOTA), "quotas"),
+        (ROOTFS, "rootfs"),
+        (bit(libc::MNT_NOATIME), "noatime"),
+    ]
+}
+
+/// What's mounted.
+pub(crate) fn mounts() -> Mounts {
+    crate::bsd::mounts(listed_mounts(), &mount_options())
+}
+
+/// Every mount the kernel lists, or why it wouldn't list them. It's asked for
+/// what it already knows of each, so a share whose server is gone isn't waited
+/// for.
+fn listed_mounts() -> Result<Vec<ListedMount>, String> {
+    // SAFETY: it writes whole mounts where it's told to, and no more of them
+    // than there's room for.
+    let mounts = unsafe {
+        bsd_mounts::asked(|mounts: *mut libc::statvfs, room| {
+            libc::getvfsstat(mounts, room, libc::MNT_NOWAIT)
+        })
+    }?;
+
+    let described = mounts.into_iter().map(|mount| {
+        let bytes = |blocks: u64| blocks.saturating_mul(unsigned(mount.f_frsize));
+        ListedMount {
+            path: text(&mount.f_mntonname),
+            device: text(&mount.f_mntfromname),
+            filesystem: text(&mount.f_fstypename),
+            flags: unsigned(mount.f_flag),
+            space: crate::mount_rules::how_full(
+                bytes(unsigned(mount.f_blocks)),
+                bytes(unsigned(mount.f_bfree)),
+                bytes(unsigned(mount.f_bavail)),
+            ),
+        }
+    });
+    Ok(described.collect())
+}
 
 pub(crate) fn os() -> Os {
     crate::bsd::os(KERNEL, kernel_release().as_deref())

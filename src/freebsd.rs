@@ -6,6 +6,8 @@ use std::net::{IpAddr, Ipv6Addr};
 use sysinfo::System;
 
 use crate::Processors;
+use crate::bsd_mounts::bit;
+use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
@@ -15,6 +17,39 @@ pub(crate) use crate::bsd::dhcp_servers;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "FreeBSD";
+
+/// What's set on FreeBSD's mounts, as facter words each.
+fn mount_options() -> Vec<(u64, &'static str)> {
+    vec![
+        (bit(libc::MNT_RDONLY), "read-only"),
+        (bit(libc::MNT_SYNCHRONOUS), "synchronous"),
+        (bit(libc::MNT_NOEXEC), "noexec"),
+        (bit(libc::MNT_NOSUID), "nosuid"),
+        (bit(libc::MNT_NFS4ACLS), "nfsv4acls"),
+        (bit(libc::MNT_UNION), "union"),
+        (bit(libc::MNT_ASYNC), "asynchronous"),
+        (bit(libc::MNT_EXPORTED), "exported"),
+        (bit(libc::MNT_LOCAL), "local"),
+        (bit(libc::MNT_USER), "user"),
+        (bit(libc::MNT_QUOTA), "quotas"),
+        (bit(libc::MNT_ROOTFS), "rootfs"),
+        (bit(libc::MNT_NOATIME), "noatime"),
+        (bit(libc::MNT_SOFTDEP), "soft-updates"),
+        (bit(libc::MNT_IGNORE), "ignore"),
+        (bit(libc::MNT_GJOURNAL), "gjournal"),
+        (bit(libc::MNT_MULTILABEL), "multilabel"),
+        (bit(libc::MNT_ACLS), "acls"),
+        (bit(libc::MNT_AUTOMOUNTED), "automounted"),
+        (bit(libc::MNT_VERIFIED), "verified"),
+        (bit(libc::MNT_UNTRUSTED), "untrusted"),
+    ]
+}
+
+/// What's mounted.
+pub(crate) fn mounts() -> Mounts {
+    let listed = crate::fsstat::listed(crate::mount_rules::how_full);
+    crate::bsd::mounts(listed, &mount_options())
+}
 
 pub(crate) fn os() -> Os {
     crate::bsd::os(KERNEL, kernel_release().as_deref())

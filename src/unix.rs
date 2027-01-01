@@ -79,6 +79,13 @@ pub(crate) fn interface_name(index: u32) -> Option<String> {
     crate::said(Some(name.to_string_lossy().into_owned()))
 }
 
+/// A size or a count as a number that can't be less than nothing, whichever
+/// way this system keeps it. They differ in how wide one is, and some keep it
+/// as a number that can be less than nothing, which is then taken as nothing.
+pub(crate) fn unsigned(number: impl TryInto<u64>) -> u64 {
+    number.try_into().unwrap_or(0)
+}
+
 /// A release with its numbers apart: `14.1-RELEASE` is 14 and 1.
 pub(crate) fn release(full: &str) -> Option<Release> {
     let full = full.trim();

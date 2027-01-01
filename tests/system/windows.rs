@@ -181,3 +181,11 @@ fn the_architecture_is_the_processors_own() {
     };
     assert_eq!(facts().os.architecture.unwrap(), expected);
 }
+
+#[test]
+fn what_is_mounted_is_not_listed_yet() {
+    let facts = facts();
+    assert_eq!(facts.mountpoints, None);
+    assert_eq!(facts.filesystems, None);
+    assert_eq!(facts.errors, []);
+}
