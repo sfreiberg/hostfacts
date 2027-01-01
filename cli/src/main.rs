@@ -59,6 +59,17 @@ struct Arguments {
     /// is null or false, or it picks out nothing, for a shell to test
     #[arg(short, long, global = true, overrides_with = "exit_status")]
     exit_status: bool,
+    /// How deep the lists and objects a filter picks out may be, one in
+    /// another
+    #[arg(
+        long,
+        global = true,
+        value_name = "DEPTH",
+        default_value_t = query::USUAL_DEPTH,
+        value_parser = clap::value_parser!(u16).range(..=i64::from(query::MOST_DEPTH)),
+        overrides_with = "max_depth"
+    )]
+    max_depth: u16,
     /// What to print, which is the facts unless something else is asked for.
     #[command(subcommand)]
     command: Option<Command>,
@@ -121,6 +132,7 @@ fn run(
         format: arguments.output,
         raw: arguments.raw_output,
         judged: arguments.exit_status,
+        depth: arguments.max_depth,
     };
     if arguments.command == Some(Command::Version) {
         return show(&BuildInfo::current(), showing, output, complaints);
@@ -152,6 +164,8 @@ struct Showing<'a> {
     raw: bool,
     /// Whether the status says if a filter picked out nothing to speak of.
     judged: bool,
+    /// How deep the lists and objects a filter picks out may be.
+    depth: u16,
 }
 
 /// Prints something to `output`, or what a filter picks out of it, and gives
@@ -163,7 +177,10 @@ fn show(
     complaints: &mut impl Write,
 ) -> Status {
     match showing.filter {
-        Some(filter) => show_picked(filter.run(shown), showing, output, complaints),
+        Some(filter) => {
+            let results = filter.run(shown, showing.depth);
+            show_picked(results, showing, output, complaints)
+        }
         None => status_of(output::write(shown, showing.format, output.to), complaints),
     }
 }
@@ -530,6 +547,29 @@ mod tests {
             status(&["-e", "-q", "null, error(1)"]),
             Status::FilterFailed
         );
+    }
+
+    #[test]
+    fn how_deep_a_filter_may_pick_out_can_be_asked_for() {
+        let nested = "reduce range(25) as $i (1; [.]) | tojson | length";
+        let deep = "reduce range(25) as $i (1; [.])";
+        assert_eq!(ran(&["-q", nested], facts()).0, Status::Complete);
+        let (status, printed, complaints) = ran(&["-q", deep], facts());
+        assert_eq!(status, Status::FilterFailed);
+        assert_eq!(printed, "");
+        assert!(complaints.contains("`--max-depth`"), "{complaints}");
+        assert_eq!(
+            ran(&["--max-depth", "25", "-q", deep], facts()).0,
+            Status::Complete
+        );
+        assert_eq!(
+            ran(&["-q", deep, "--max-depth=24"], facts()).0,
+            Status::FilterFailed
+        );
+        // Only so deep can be asked for.
+        assert!(Arguments::try_parse_from(["hostfacts", "--max-depth", "100"]).is_ok());
+        assert!(Arguments::try_parse_from(["hostfacts", "--max-depth", "101"]).is_err());
+        assert!(Arguments::try_parse_from(["hostfacts", "--max-depth", "-1"]).is_err());
     }
 
     #[test]

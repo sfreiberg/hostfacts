@@ -72,7 +72,8 @@ A filter can't reach past what it's given. It has no `env` or `$ENV` to read
 the environment, no `now`, `localtime` or `strptime` to read the clock and the
 timezone, no `halt` to end the program, and no `input` to read anything more,
 so what it gives depends on the facts alone. What it picks out can be lists and
-objects up to 20 deep, one in another.
+objects up to 20 deep, one in another, or as deep as `--max-depth` says, up to
+100.
 
 The filters are run by [jaq](https://github.com/01mf02/jaq), which differs
 from jq in some smaller ways that its own page lists.

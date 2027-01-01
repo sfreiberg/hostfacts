@@ -44,10 +44,14 @@ const EVERYTHING: &str = ".";
 /// couldn't use, which can be every fact there is.
 const MOST_SAID: usize = 200;
 
-/// How deep the lists and objects a filter picks out may be, one in another.
-/// The facts are a third as deep, and what's far deeper is a filter gone
-/// wrong, which is stopped here before it's too deep to be written out.
-const DEEPEST: usize = 20;
+/// How deep the lists and objects a filter picks out may be, one in another,
+/// unless another depth is asked for. The facts are a third as deep, and
+/// what's far deeper is a filter gone wrong.
+pub(crate) const USUAL_DEPTH: u16 = 20;
+
+/// The deepest that can be asked for. What's picked out is gone into one list
+/// or object inside another, and far deeper than this there's no room to.
+pub(crate) const MOST_DEPTH: u16 = 100;
 
 /// Why a filter gave no more results.
 #[derive(Debug, PartialEq, Eq)]
@@ -112,10 +116,12 @@ impl Filter {
 
     /// Runs the filter over something, and gives each thing it picks out as
     /// it's picked, which can be nothing, one thing or no end of them. A
-    /// failure is the last thing given, as jq stops at one.
+    /// failure is the last thing given, as jq stops at one. So is picking out
+    /// lists and objects more than `depth` deep.
     pub(crate) fn run(
         &self,
         filtered: &impl Serialize,
+        depth: u16,
     ) -> impl Iterator<Item = Result<Value, Error>> + '_ {
         // It goes in as the JSON it would be printed as, in the same order.
         let input = serde_json::to_value(filtered).and_then(Val::deserialize);
@@ -127,7 +133,7 @@ impl Filter {
                 return None;
             }
             let outcome = match &mut results {
-                Ok(results) => outcome(results.next()?),
+                Ok(results) => outcome(results.next()?, depth),
                 Err(not_json) => Err(Error::Failed(format!(
                     "what it was given can't be JSON: {not_json}"
                 ))),
@@ -152,10 +158,10 @@ fn says_nothing(code: &str) -> bool {
 }
 
 /// What came of one step of a filter, as what's printed or why it stopped.
-fn outcome(result: ValX<'_, Val>) -> Result<Value, Error> {
+fn outcome(result: ValX<'_, Val>, depth: u16) -> Result<Value, Error> {
     let stopped = match result {
         Ok(picked) => {
-            let json = json(&picked, DEEPEST);
+            let json = json(&picked, depth);
             if json.is_err() {
                 // It may be too deep to take apart, which is done one inside
                 // another. It's left as it is, as the program is about to end.
@@ -190,17 +196,18 @@ fn shortened(text: &str) -> String {
     }
 }
 
+/// Why something picked out can't be written, when it's how deep it goes.
+const TOO_DEEP: &str = "what it picked out goes deeper in lists and objects than `--max-depth`";
+
 /// What a filter picked out, as JSON, or why it can't be. A filter's values
 /// are nearly JSON's, and a number that isn't is turned into what jq prints
 /// for it.
 ///
 /// `deeper` is how many more lists and objects may be gone into.
-fn json(picked: &Val, deeper: usize) -> Result<Value, String> {
+fn json(picked: &Val, deeper: u16) -> Result<Value, String> {
     let inside = |part: &Val| match deeper.checked_sub(1) {
         Some(deeper) => json(part, deeper),
-        None => Err(format!(
-            "what it picked out goes more than {DEEPEST} lists and objects deep"
-        )),
+        None => Err(TOO_DEEP.to_string()),
     };
     Ok(match picked {
         Val::Null => Value::Null,
@@ -380,7 +387,9 @@ mod tests {
 
     /// Everything a filter picks out of the facts, or why it stopped.
     fn run(filter: &str) -> Result<Vec<Value>, Error> {
-        Filter::compile(filter)?.run(&facts()).collect()
+        Filter::compile(filter)?
+            .run(&facts(), USUAL_DEPTH)
+            .collect()
     }
 
     fn picked(filter: &str) -> Vec<Value> {
@@ -540,24 +549,34 @@ mod tests {
 
     #[test]
     fn what_is_picked_out_can_only_be_so_deep() {
-        let nested = |deep: usize| format!("reduce range({deep}) as $i (1; [.])");
-        assert_eq!(picked(&nested(2)), [json!([[1]])]);
-        assert_eq!(picked(&nested(DEEPEST)).len(), 1);
-        let too_deep = |filter: &str| {
-            let why = "what it picked out goes more than 20 lists and objects deep";
-            assert_eq!(run(filter), Err(Error::Failed(why.to_string())), "{filter}");
+        let nested = |deep: u32| format!("reduce range({deep}) as $i (1; [.])");
+        let run = |filter: &str, depth: u16| -> Result<Vec<Value>, Error> {
+            Filter::compile(filter)?.run(&facts(), depth).collect()
         };
-        too_deep(&nested(DEEPEST + 1));
-        too_deep("reduce range(21) as $i (1; {a: .})");
+        let too_deep = Err(Error::Failed(TOO_DEEP.to_string()));
+
+        assert_eq!(run(&nested(2), USUAL_DEPTH), Ok(vec![json!([[1]])]));
+        assert!(run(&nested(20), USUAL_DEPTH).is_ok());
+        assert_eq!(run(&nested(21), USUAL_DEPTH), too_deep);
+        assert_eq!(run("reduce range(21) as $i (1; {a: .})", 20), too_deep);
+        // As deep as is asked for, and no deeper.
+        assert_eq!(run(&nested(2), 1), too_deep);
+        assert_eq!(run(".kernel", 0), Ok(vec![json!("Linux")]));
+        assert_eq!(run(".os", 0), too_deep);
+        assert!(run(&nested(100), MOST_DEPTH).is_ok());
         // Far deeper than could be gone into, or taken apart.
-        too_deep(&nested(1_000_000));
+        assert_eq!(run(&nested(1_000_000), MOST_DEPTH), too_deep);
     }
 
     #[test]
     fn results_come_one_at_a_time_so_a_filter_with_no_end_can_be_left() {
         // Far more than is taken, so a filter that ran to its end would be noticed.
         let filter = Filter::compile("limit(100000000; repeat(.kernel))").unwrap();
-        let first: Vec<Value> = filter.run(&facts()).take(3).map(Result::unwrap).collect();
+        let first: Vec<Value> = filter
+            .run(&facts(), USUAL_DEPTH)
+            .take(3)
+            .map(Result::unwrap)
+            .collect();
         assert_eq!(first, [json!("Linux"), json!("Linux"), json!("Linux")]);
     }
 
@@ -720,7 +739,7 @@ mod tests {
         // What was picked out before it is kept, and nothing after it is run,
         // which here would never end.
         let filter = Filter::compile(r#".kernel, error("later"), repeat(.os)"#).unwrap();
-        let results: Vec<_> = filter.run(&facts()).collect();
+        let results: Vec<_> = filter.run(&facts(), USUAL_DEPTH).collect();
         assert_eq!(
             results,
             [Ok(json!("Linux")), Err(Error::Failed("later".to_string()))]
@@ -750,11 +769,14 @@ mod tests {
     #[test]
     fn this_hosts_facts_can_be_filtered() {
         let facts = hostfacts::gather_with(hostfacts::Fqdn::Skip).unwrap();
-        let kernel: Vec<_> = Filter::compile(".kernel").unwrap().run(&facts).collect();
+        let kernel: Vec<_> = Filter::compile(".kernel")
+            .unwrap()
+            .run(&facts, USUAL_DEPTH)
+            .collect();
         assert_eq!(kernel, [Ok(json!(facts.kernel))]);
         let count: Vec<_> = Filter::compile(".processors.count")
             .unwrap()
-            .run(&facts)
+            .run(&facts, USUAL_DEPTH)
             .collect();
         assert_eq!(count, [Ok(json!(facts.processors.count))]);
     }
