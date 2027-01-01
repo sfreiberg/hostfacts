@@ -2,6 +2,8 @@
 
 mod dhcp;
 mod os_release;
+mod privacy;
+mod route;
 mod topology;
 
 use sysinfo::System;
@@ -10,7 +12,9 @@ use crate::Processors;
 use crate::os::Os;
 
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
-pub(crate) use dhcp::dhcp_server;
+pub(crate) use dhcp::dhcp_servers;
+pub(crate) use privacy::privacy_addresses;
+pub(crate) use route::route_interface;
 
 pub(crate) const KERNEL: &str = "Linux";
 

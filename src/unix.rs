@@ -2,6 +2,7 @@
 
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use sysinfo::System;
 
@@ -31,6 +32,51 @@ pub(crate) fn kernel_release() -> Option<String> {
     // SAFETY: each field it fills in ends with a NUL.
     let release = unsafe { CStr::from_ptr(name.release.as_ptr()) };
     crate::said(Some(release.to_string_lossy().into_owned()))
+}
+
+/// A socket to ask the kernel through, which closes when it's done with.
+pub(crate) fn socket(
+    domain: libc::c_int,
+    kind: libc::c_int,
+    protocol: libc::c_int,
+) -> Option<OwnedFd> {
+    // SAFETY: a socket is asked for and nothing else.
+    let socket = unsafe { libc::socket(domain, kind, protocol) };
+    // SAFETY: it's open and nothing else has it, so it's this one's to close.
+    (socket >= 0).then(|| unsafe { OwnedFd::from_raw_fd(socket) })
+}
+
+/// Gives up on an answer that hasn't come through a socket after a second, so
+/// a kernel that never answers can't hold the facts up.
+pub(crate) fn limit_the_wait(socket: &OwnedFd) -> Option<()> {
+    let limit = libc::timeval {
+        tv_sec: 1,
+        tv_usec: 0,
+    };
+    // SAFETY: the limit is the kind this option takes, and it's given its size.
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&raw const limit).cast(),
+            size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    (set == 0).then_some(())
+}
+
+/// The name of the interface the kernel knows by a number.
+pub(crate) fn interface_name(index: u32) -> Option<String> {
+    let mut name = [0 as libc::c_char; libc::IF_NAMESIZE];
+    // SAFETY: the buffer is as long as the longest name and the NUL after it.
+    let named = unsafe { libc::if_indextoname(index, name.as_mut_ptr()) };
+    if named.is_null() {
+        return None;
+    }
+    // SAFETY: it said it wrote a name, which ends with a NUL.
+    let name = unsafe { CStr::from_ptr(name.as_ptr()) };
+    crate::said(Some(name.to_string_lossy().into_owned()))
 }
 
 /// A release with its numbers apart: `14.1-RELEASE` is 14 and 1.
@@ -85,6 +131,13 @@ mod tests {
             release.starts_with(|first: char| first.is_ascii_digit()),
             "{release}"
         );
+    }
+
+    #[test]
+    fn the_kernel_names_an_interface_by_its_number() {
+        // They're numbered from one, and every host has loopback at least.
+        assert!(!interface_name(1).unwrap().is_empty());
+        assert_eq!(interface_name(u32::MAX), None);
     }
 
     #[test]

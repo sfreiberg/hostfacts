@@ -1,23 +1,26 @@
 use super::*;
 
 fn sysctl(name: &str) -> usize {
-    output_of("sysctl", &["-n", name]).unwrap().parse().unwrap()
+    output_of("sysctl", &["-n", name]).parse().unwrap()
 }
 
 #[test]
 fn the_version_and_build_are_what_sw_vers_says() {
     let macosx = facts().os.macosx.unwrap();
     assert_eq!(
-        Some(macosx.version.unwrap().full),
+        macosx.version.unwrap().full,
         output_of("sw_vers", &["-productVersion"])
     );
-    assert_eq!(macosx.build, output_of("sw_vers", &["-buildVersion"]));
+    assert_eq!(
+        macosx.build.unwrap(),
+        output_of("sw_vers", &["-buildVersion"])
+    );
 }
 
 #[test]
 fn the_release_is_darwins() {
     let release = facts().os.release.unwrap();
-    assert_eq!(Some(release.full), output_of("uname", &["-r"]));
+    assert_eq!(release.full, output_of("uname", &["-r"]));
 }
 
 #[test]
@@ -28,17 +31,14 @@ fn processors_are_counted_as_the_kernel_says() {
     assert_eq!(processors.cores, Some(sysctl("machdep.cpu.core_count")));
     assert_eq!(processors.models.len(), processors.count);
     let brand = output_of("sysctl", &["-n", "machdep.cpu.brand_string"]);
-    assert_eq!(processors.models.first().cloned(), brand);
+    assert_eq!(processors.models.first(), Some(&brand));
 }
 
 #[test]
 fn each_interfaces_dhcp_server_is_what_ipconfig_says() {
     for (name, interface) in facts().networking.interfaces.unwrap() {
-        let asked = Command::new("ipconfig")
-            .args(["getoption", &name, "server_identifier"])
-            .output()
-            .unwrap();
-        let server = String::from_utf8_lossy(&asked.stdout).trim().to_string();
+        // It fails for an interface with no lease, and prints nothing.
+        let (_, server) = ran("ipconfig", &["getoption", &name, "server_identifier"]);
         let expected = (!server.is_empty() && interface.known_by.ip.is_some()).then_some(server);
         // Loopback is never asked about, and never has one.
         let found = interface.known_by.dhcp.map(|server| server.to_string());
@@ -49,8 +49,11 @@ fn each_interfaces_dhcp_server_is_what_ipconfig_says() {
 #[test]
 fn the_primary_interface_is_as_ifconfig_describes_it() {
     let networking = facts().networking;
-    let primary = networking.primary.unwrap();
-    let described = output_of("ifconfig", &[&primary]).unwrap();
+    // A host with no way out has none.
+    let Some(primary) = networking.primary else {
+        return;
+    };
+    let described = output_of("ifconfig", &[&primary]);
     let known_by = networking.known_by;
     if let Some(ip) = known_by.ip {
         assert!(

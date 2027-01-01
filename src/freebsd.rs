@@ -1,12 +1,17 @@
 //! FreeBSD.
 
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv6Addr};
+
 use sysinfo::System;
 
 use crate::Processors;
+use crate::networking::Listed;
 use crate::os::Os;
+use crate::route_socket::Layout;
 use crate::unix::Topology;
 
-pub(crate) use crate::bsd::dhcp_server;
+pub(crate) use crate::bsd::dhcp_servers;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "FreeBSD";
@@ -26,9 +31,37 @@ pub(crate) fn processors(system: &System) -> Processors {
     crate::unix::processors(system, topology)
 }
 
+/// The interface the system would leave by to reach an address.
+pub(crate) fn route_interface(target: IpAddr) -> Option<String> {
+    // Seven numbers, then one the size of a pointer, then fourteen more of
+    // those about the route.
+    let numbers = size_of::<libc::c_ulong>();
+    let layout = Layout {
+        header: 32 + 15 * numbers,
+        version: libc::RTM_VERSION as u8,
+        alignment: numbers,
+    };
+    crate::route_socket::interface_to(target, &layout)
+}
+
+/// The IPv6 privacy addresses, which the kernel calls temporary.
+pub(crate) fn privacy_addresses(interfaces: &[Listed<'_>]) -> BTreeSet<Ipv6Addr> {
+    crate::privacy_addresses::among(interfaces)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
+
+    #[test]
+    fn the_kernel_says_which_interface_leads_to_the_host_itself() {
+        let loopback = route_interface(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(loopback.as_deref(), Some("lo0"));
+        let loopback = route_interface(IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert_eq!(loopback.as_deref(), Some("lo0"));
+    }
 
     #[test]
     fn the_release_is_the_kernels_with_its_branch() {

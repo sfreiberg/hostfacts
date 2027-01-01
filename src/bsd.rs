@@ -2,7 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use crate::leases::Folders;
+use crate::leases::{Folders, Kept};
 use crate::os::Os;
 
 /// The system's release is its kernel's, such as `14.1-RELEASE` or `10.0`.
@@ -18,14 +18,14 @@ pub(crate) fn os(kernel: &str, kernelrelease: Option<&str>) -> Os {
     }
 }
 
-/// The DHCP server an interface's address came from, from the leases `dhclient`
-/// or `dhcpcd` keeps.
-pub(crate) fn dhcp_server(interface: &str, _addresses: &[Ipv4Addr]) -> Option<Ipv4Addr> {
-    let folders = Folders {
+/// Finds the DHCP server an interface's address came from, from the leases
+/// `dhclient` or `dhcpcd` keeps, which are read once, here.
+pub(crate) fn dhcp_servers() -> impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr> {
+    let kept = Kept::read(&Folders {
         dhclient: &["/var/db/"],
         dhcpcd: &["/var/db/dhcpcd/"],
-    };
-    crate::leases::server(interface, &folders)
+    });
+    move |interface, addresses| kept.server(interface, addresses)
 }
 
 #[cfg(test)]
@@ -34,6 +34,7 @@ mod tests {
 
     #[test]
     fn an_interface_that_is_not_there_has_no_dhcp_server() {
-        assert_eq!(dhcp_server("no-such-interface", &[]), None);
+        let given = [Ipv4Addr::new(10, 0, 0, 5)];
+        assert_eq!(dhcp_servers()("no-such-interface", &given), None);
     }
 }

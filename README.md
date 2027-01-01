@@ -43,14 +43,29 @@ cargo run --example facts
   say how many sockets there are, so `physicalcount` and `cores` are left out,
   and NetBSD reports none of the three.
 - Almost nothing is run to find a fact. Where facter runs `lscpu`,
-  `lsb_release`, `route` or `dhcpcd`, hostfacts reads the files those read, so
+  `lsb_release` or `dhcpcd`, hostfacts reads the files those read, so
   `os.distro` comes from `os-release` and a DHCP server from the client's
   leases. The one exception is a Mac's DHCP server: only root can read its
-  leases, so `ipconfig` is asked, as facter asks it.
+  leases, so `ipconfig` is asked, as facter asks it, and given two seconds to
+  answer.
+- A DHCP server is only reported for an address the interface still has, so a
+  lease left behind by an earlier setup names none. On Linux it's found for
+  systemd-networkd, `dhclient`, `dhcpcd` and older versions of NetworkManager.
+  NetworkManager's current client doesn't keep the server in its lease, so a
+  host it manages reports no `dhcp`, as with facter.
 - An interface's addresses are listed in order, so two runs agree. facter
   lists them as the system does.
-- The primary interface is the one the system would send from to reach another
-  network, which it works out from its routes. facter reads the default route.
+- The primary interface is the one the system would leave by to reach another
+  network. The kernel is asked, as `ip route get` and `route get` ask it, and
+  Windows through `GetBestInterfaceEx`, so this follows every routing rule and
+  isn't read from a file. facter reads the default route. Two UDP sockets are
+  also pointed at documentation addresses (`192.0.2.1` and `2001:db8::1`) to
+  learn which address the host sends from. Nothing is sent through them.
+- An interface's `ip` is the address the host sends from, if that's one of its
+  own, and otherwise its first. Its `ip6` is never an IPv6 privacy address
+  when it has another that reaches as far, as those are replaced about daily.
+  facter takes the first of each. Every address is still listed under
+  `bindings` and `bindings6`. NetBSD's privacy addresses aren't told apart yet.
 - Sizes are given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 

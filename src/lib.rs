@@ -28,6 +28,10 @@ mod macos;
 #[cfg(target_os = "netbsd")]
 mod netbsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod privacy_addresses;
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+mod route_socket;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod sysctl;
 #[cfg(unix)]
 mod unix;
@@ -218,6 +222,10 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         }
     };
     let interfaces = networks.as_ref().map(listed_interfaces);
+    let routing = networking::Routing {
+        routes: networking::routes(platform::route_interface),
+        privacy: platform::privacy_addresses(interfaces.as_deref().unwrap_or_default()),
+    };
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
 
@@ -233,7 +241,13 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
                 total_bytes: system.total_memory(),
             },
         },
-        networking: networking::gather(interfaces, hostname, canonical, platform::dhcp_server),
+        networking: networking::gather(
+            interfaces,
+            hostname,
+            canonical,
+            &routing,
+            platform::dhcp_servers(),
+        ),
         dmi: dmi(),
         services: platform::services(),
         errors,

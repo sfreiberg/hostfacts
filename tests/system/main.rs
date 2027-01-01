@@ -1,19 +1,22 @@
 //! Checks the facts against what the system's own tools say of this host. A test
 //! whose tool isn't installed, as in a small container, has nothing to compare
-//! with and passes, unless `HOSTFACTS_REQUIRE_TOOLS` is set.
+//! with and fails.
 
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+mod bsdlike;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
-mod route;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod privacy;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::process::Command;
 
 use hostfacts::{Facts, Fqdn};
@@ -22,13 +25,11 @@ fn facts() -> Facts {
     hostfacts::gather_with(Fqdn::Skip).unwrap()
 }
 
-/// Set where every tool is expected, such as in CI, so that a test with nothing
-/// to compare with fails and isn't mistaken for one that checked.
-const REQUIRE_TOOLS: &str = "HOSTFACTS_REQUIRE_TOOLS";
-
-/// What a tool prints, in English and without the space around it, or nothing
-/// if this host doesn't have the tool.
-fn output_of(program: &str, arguments: &[&str]) -> Option<String> {
+/// Runs one of the system's own tools, and gives what it printed, in English
+/// and without the space around it, and whether it succeeded. A host without
+/// the tool has nothing to compare the facts with, so the test fails and isn't
+/// taken for one that checked.
+fn ran(program: &str, arguments: &[&str]) -> (bool, String) {
     let run = Command::new(program)
         .args(arguments)
         .env("LC_ALL", "C")
@@ -36,17 +37,29 @@ fn output_of(program: &str, arguments: &[&str]) -> Option<String> {
     let output = match run {
         Ok(output) => output,
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            assert!(
-                std::env::var_os(REQUIRE_TOOLS).is_none(),
-                "no {program} here to compare with"
-            );
-            eprintln!("no {program} here to compare with");
-            return None;
+            panic!("this test compares with `{program}`, which isn't installed here")
         }
         Err(error) => panic!("{program} {arguments:?}: {error}"),
     };
-    assert!(output.status.success(), "{program} {arguments:?} failed");
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success(), printed)
+}
+
+/// What a tool prints. A tool that fails has nothing to compare with either.
+fn output_of(program: &str, arguments: &[&str]) -> String {
+    let (succeeded, printed) = ran(program, arguments);
+    assert!(succeeded, "{program} {arguments:?} failed");
+    printed
+}
+
+/// Whether an address means something beyond the host and its own link or site.
+fn reaches(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => !address.is_loopback() && !address.is_link_local(),
+        IpAddr::V6(address) => {
+            !address.is_loopback() && !address.is_unicast_link_local() && !address.is_unique_local()
+        }
+    }
 }
 
 #[test]
@@ -68,12 +81,58 @@ fn the_interfaces_were_listed() {
 #[test]
 fn the_host_is_known_by_its_primary_interface() {
     let networking = facts().networking;
-    let primary = networking.primary.unwrap();
     let interfaces = networking.interfaces.unwrap();
+    let Some(primary) = networking.primary else {
+        // A host with no way out: no interface has an address that reaches
+        // beyond it, and it's known by none.
+        for (name, interface) in interfaces {
+            assert!(!interface.addresses().any(reaches), "{name}");
+        }
+        assert_eq!(networking.known_by, hostfacts::KnownBy::default());
+        return;
+    };
     assert_eq!(networking.known_by, interfaces[&primary].known_by);
     // It reaches somewhere, so it has an address.
     let known_by = networking.known_by;
     assert!(known_by.ip.is_some() || known_by.ip6.is_some());
+}
+
+#[test]
+fn an_interface_is_known_by_addresses_of_its_own() {
+    for (name, interface) in facts().networking.interfaces.unwrap() {
+        let known_by = &interface.known_by;
+        let own = |address: Option<IpAddr>| {
+            address.is_none_or(|address| interface.addresses().any(|has| has == address))
+        };
+        assert!(own(known_by.ip.map(IpAddr::V4)), "{name}");
+        assert!(own(known_by.ip6.map(IpAddr::V6)), "{name}");
+        // One with an address of a kind is known by one of that kind.
+        assert_eq!(
+            known_by.ip.is_some(),
+            !interface.bindings.is_empty(),
+            "{name}"
+        );
+        assert_eq!(
+            known_by.ip6.is_some(),
+            !interface.bindings6.is_empty(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_address_on_an_interfaces_own_link_has_nothing_in_its_second_part() {
+    // Some systems keep the interface's number there, which isn't the address.
+    for (name, interface) in facts().networking.interfaces.unwrap() {
+        for binding in interface.bindings6 {
+            let segments = binding.address.segments();
+            assert!(
+                segments[0] != 0xfe80 || segments[1] == 0,
+                "{name}: {}",
+                binding.address
+            );
+        }
+    }
 }
 
 #[test]

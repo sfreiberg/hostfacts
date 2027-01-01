@@ -10,9 +10,7 @@ fn lscpu(printed: &str, label: &str) -> Option<usize> {
 
 #[test]
 fn processors_are_made_up_as_lscpu_says() {
-    let Some(printed) = output_of("lscpu", &[]) else {
-        return;
-    };
+    let printed = output_of("lscpu", &[]);
     let processors = facts().processors;
     assert_eq!(Some(processors.count), lscpu(&printed, "CPU(s):"));
     assert_eq!(processors.physicalcount, lscpu(&printed, "Socket(s):"));
@@ -65,21 +63,52 @@ fn the_distribution_is_what_os_release_says() {
 }
 
 #[test]
-fn the_primary_interface_has_the_default_route() {
-    // Such as `default via 10.0.0.1 dev eth0 proto dhcp metric 100`.
-    let Some(routes) = output_of("ip", &["route", "show", "default"]) else {
+fn the_primary_interface_is_the_one_the_kernel_routes_by() {
+    // Such as `192.0.2.1 via 10.0.0.1 dev eth0 src 10.0.0.5 uid 1000`, which
+    // follows every rule the kernel routes by. A host with no way out has no
+    // such route, and `ip` fails.
+    let (found, route) = ran("ip", &["route", "get", "192.0.2.1"]);
+    if !found {
         return;
+    }
+    let after = |word: &str| {
+        let mut words = route.split_whitespace();
+        words.by_ref().find(|found| *found == word)?;
+        words.next()
     };
-    let Some(route) = routes.lines().next() else {
-        return;
-    };
-    let mut words = route.split_whitespace();
-    let interface = words
-        .by_ref()
-        .skip_while(|word| *word != "dev")
-        .nth(1)
-        .unwrap();
-    assert_eq!(facts().networking.primary.as_deref(), Some(interface));
+    let networking = facts().networking;
+    let primary = networking.primary.unwrap();
+    assert_eq!(Some(primary.as_str()), after("dev"));
+    // The host is known by the address it sends from, where the interface it
+    // leaves by is the one that has it.
+    let source: IpAddr = after("src").unwrap().parse().unwrap();
+    let interfaces = networking.interfaces.unwrap();
+    if interfaces[&primary].addresses().any(|has| has == source) {
+        assert_eq!(networking.known_by.ip.map(IpAddr::V4), Some(source));
+    }
+}
+
+#[test]
+fn an_interface_is_not_known_by_a_privacy_address_when_it_has_one_that_lasts() {
+    // Such as `2: eth0    inet6 2001:db8::1c2d/64 scope global temporary dynamic`.
+    let listed = output_of("ip", &["-6", "-o", "addr", "show"]);
+    for (name, interface) in facts().networking.interfaces.unwrap() {
+        let Some(known_by) = interface.known_by.ip6 else {
+            continue;
+        };
+        let addresses = listed.lines().filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let own = words.nth(1)? == name && words.next()? == "inet6";
+            let address = words.next()?.split('/').next()?;
+            let address: std::net::Ipv6Addr = address.parse().ok()?;
+            own.then(|| (address, words.any(|word| word == "temporary")))
+        });
+        let addresses: Vec<_> = addresses.collect();
+        let is_privacy = addresses.contains(&(known_by, true));
+        let mut lasting = addresses.iter().filter(|(_, temporary)| !temporary);
+        let another_lasts = lasting.any(|(address, _)| reaches(IpAddr::V6(*address)));
+        assert!(!(is_privacy && another_lasts), "{known_by} on {name}");
+    }
 }
 
 #[test]
@@ -106,9 +135,7 @@ fn an_interface_systemd_got_an_address_for_names_its_server() {
     let interfaces = facts().networking.interfaces.unwrap();
     for lease in leases.filter_map(Result::ok) {
         let number = lease.file_name().to_string_lossy().into_owned();
-        let Some(links) = output_of("ip", &["-o", "link", "show"]) else {
-            return;
-        };
+        let links = output_of("ip", &["-o", "link", "show"]);
         // Such as `2: eth0: <BROADCAST,...`.
         let start = format!("{number}: ");
         let Some(link) = links.lines().find(|link| link.starts_with(&start)) else {
@@ -116,9 +143,12 @@ fn an_interface_systemd_got_an_address_for_names_its_server() {
         };
         let name = link.split(": ").nth(1).unwrap().split('@').next().unwrap();
         let kept = std::fs::read_to_string(lease.path()).unwrap();
-        let server = kept
-            .lines()
-            .find_map(|line| line.strip_prefix("SERVER_ADDRESS="));
+        let value = |name: &str| kept.lines().find_map(|line| line.strip_prefix(name));
+        // A lease for an address the interface no longer has was left behind.
+        let given: Option<IpAddr> = value("ADDRESS=").and_then(|given| given.parse().ok());
+        let current =
+            given.is_some_and(|given| interfaces[name].addresses().any(|has| has == given));
+        let server = value("SERVER_ADDRESS=").filter(|_| current);
         let found = interfaces[name]
             .known_by
             .dhcp
@@ -129,9 +159,7 @@ fn an_interface_systemd_got_an_address_for_names_its_server() {
 
 #[test]
 fn each_interface_has_the_addresses_ip_lists() {
-    let Some(listed) = output_of("ip", &["-o", "addr", "show"]) else {
-        return;
-    };
+    let listed = output_of("ip", &["-o", "addr", "show"]);
     // Such as `2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0`.
     let interfaces = facts().networking.interfaces.unwrap();
     for line in listed.lines() {

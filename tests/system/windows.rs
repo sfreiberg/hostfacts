@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
+
 use super::*;
 
 /// What a PowerShell command prints, a line for each thing.
 fn powershell(command: &str) -> Vec<String> {
-    let printed = output_of("powershell", &["-NoProfile", "-Command", command]).unwrap();
+    let printed = output_of("powershell", &["-NoProfile", "-Command", command]);
     printed
         .lines()
         .map(|line| line.trim().to_lowercase())
@@ -13,7 +16,7 @@ fn powershell(command: &str) -> Vec<String> {
 fn the_kernel_release_is_in_what_ver_says() {
     // Such as `Microsoft Windows [Version 10.0.20348.2700]`.
     let release = facts().kernelrelease.unwrap();
-    let ver = output_of("cmd", &["/c", "ver"]).unwrap();
+    let ver = output_of("cmd", &["/c", "ver"]);
     assert!(ver.contains(&release), "{release} in {ver}");
 }
 
@@ -110,43 +113,56 @@ fn the_default_route_leaves_by_the_primary_interface() {
 }
 
 #[test]
-fn a_dhcp_server_is_one_ipconfig_names() {
-    // Such as `   DHCP Server . . . . . . . . . . . : 10.0.0.1`.
-    let listed = output_of("ipconfig", &["/all"]).unwrap();
-    let servers: Vec<&str> = listed
-        .lines()
-        .filter(|line| line.trim_start().starts_with("DHCP Server"))
-        .filter_map(|line| line.rsplit(": ").next())
-        .map(str::trim)
-        .collect();
-    let interfaces = facts().networking.interfaces.unwrap();
-    let found: Vec<String> = interfaces
-        .into_values()
-        .filter_map(|interface| interface.known_by.dhcp)
-        .map(|server| server.to_string())
-        .collect();
-    for server in &found {
-        assert!(
-            servers.contains(&server.as_str()),
-            "{server} in {servers:?}"
-        );
-    }
-    // Every server it names that speaks IPv4 is some interface's.
-    for server in servers
+fn the_dhcp_servers_are_the_ones_windows_names() {
+    // Each adapter that's on and was given its address says who gave it. One
+    // that asked and got no answer names an address that's no host's.
+    let named = powershell(
+        "Get-CimInstance Win32_NetworkAdapterConfiguration \
+         -Filter 'IPEnabled = True AND DHCPEnabled = True' | \
+         ForEach-Object { $_.DHCPServer }",
+    );
+    let servers = named
         .iter()
-        .filter(|server| server.parse::<std::net::Ipv4Addr>().is_ok())
-    {
-        assert!(
-            found.iter().any(|known| known == server),
-            "{server} in {found:?}"
-        );
+        .filter_map(|server| server.parse::<Ipv4Addr>().ok());
+    let servers: BTreeSet<Ipv4Addr> = servers.filter(|server| !server.is_broadcast()).collect();
+    let interfaces = facts().networking.interfaces.unwrap();
+    let found = interfaces
+        .into_values()
+        .filter_map(|interface| interface.known_by.dhcp);
+    assert_eq!(found.collect::<BTreeSet<Ipv4Addr>>(), servers);
+}
+
+#[test]
+fn an_interface_is_not_known_by_a_privacy_address_when_it_has_one_that_lasts() {
+    // Each address a router gave the start of, by its interface, and whether
+    // Windows made up the rest at random, as it does for the ones it replaces.
+    let listed = powershell(
+        "Get-NetIPAddress -AddressFamily IPv6 -PrefixOrigin RouterAdvertisement \
+         -ErrorAction SilentlyContinue | \
+         ForEach-Object { $_.InterfaceAlias + '|' + $_.IPAddress + '|' + $_.SuffixOrigin }",
+    );
+    for (name, interface) in facts().networking.interfaces.unwrap() {
+        let Some(known_by) = interface.known_by.ip6 else {
+            continue;
+        };
+        let addresses = listed.iter().filter_map(|line| {
+            let mut parts = line.split('|');
+            let own = parts.next()? == name.to_lowercase();
+            let address: std::net::Ipv6Addr = parts.next()?.parse().ok()?;
+            own.then(|| (address, parts.next() == Some("random")))
+        });
+        let addresses: Vec<_> = addresses.collect();
+        let is_privacy = addresses.contains(&(known_by, true));
+        let mut lasting = addresses.iter().filter(|(_, random)| !random);
+        let another_lasts = lasting.any(|(address, _)| reaches(IpAddr::V6(*address)));
+        assert!(!(is_privacy && another_lasts), "{known_by} on {name}");
     }
 }
 
 #[test]
 fn the_primary_interfaces_address_is_one_ipconfig_lists() {
     let known_by = facts().networking.known_by;
-    let listed = output_of("ipconfig", &[]).unwrap();
+    let listed = output_of("ipconfig", &[]);
     if let Some(ip) = known_by.ip {
         assert!(listed.contains(&ip.to_string()), "{ip} in {listed}");
     }
