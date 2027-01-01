@@ -18,7 +18,7 @@ use crate::sysctl::text;
 use crate::sysctl_number::number;
 use crate::unix::GENERIC;
 use crate::unix::Topology;
-use crate::virtualization::PHYSICAL;
+use crate::virtualization::{PHYSICAL, Virtualization};
 use crate::{Dmi, Processors, Space};
 
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
@@ -141,10 +141,13 @@ fn printed_within(mut program: Command, limit: Duration) -> Option<String> {
 
 /// The kind of machine this is. The kernel says whether it's a virtual one,
 /// and the model says if it's VMware's or Parallels'.
-pub(crate) fn virtualization(_dmi: &Dmi) -> String {
+pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
     let model = text(c"hw.model");
     let guest = number(c"kern.hv_vmm_present").is_some_and(|present| present != 0);
-    kind(model.as_deref(), guest).to_string()
+    Virtualization {
+        kind: kind(model.as_deref(), guest).to_string(),
+        hypervisors: None,
+    }
 }
 
 /// The kind of machine with this model. `guest` is whether the kernel says
@@ -261,7 +264,7 @@ mod tests {
         let Some(present) = number(c"kern.hv_vmm_present") else {
             return;
         };
-        let kind = virtualization(&Dmi::default());
+        let kind = virtualization(&Dmi::default()).kind;
         assert_eq!(kind != PHYSICAL, present != 0, "{kind}");
     }
 

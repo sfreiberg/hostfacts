@@ -1,6 +1,15 @@
 //! What kind of machine the host is: a physical one, or a virtual machine or
 //! a container, and whose. The kinds are named as facter names them.
 
+use crate::Hypervisors;
+
+/// What kind of machine the host is, and what it runs inside where the
+/// system has a way to tell.
+pub(crate) struct Virtualization {
+    pub(crate) kind: String,
+    pub(crate) hypervisors: Option<Hypervisors>,
+}
+
 /// A machine that's nothing but itself.
 pub(crate) const PHYSICAL: &str = "physical";
 

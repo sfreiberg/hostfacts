@@ -10,8 +10,9 @@
 use std::fs;
 use std::path::Path;
 
+use crate::linux::hypervisors::hypervisors;
 use crate::unix::GENERIC;
-use crate::virtualization::PHYSICAL;
+use crate::virtualization::{PHYSICAL, Virtualization};
 use crate::{Dmi, said};
 
 /// What a virtual machine's name has in it, and the kind each is. The first
@@ -44,9 +45,9 @@ const CONTAINERS: [(&str, &str); 6] = [
 
 /// One of the devices on the PCI bus, by the numbers of its maker and itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Device {
-    vendor: u16,
-    device: u16,
+pub(super) struct Device {
+    pub(super) vendor: u16,
+    pub(super) device: u16,
 }
 
 impl Device {
@@ -68,37 +69,40 @@ impl Device {
 
 /// What the host shows of where it runs, all of it quick to read.
 #[derive(Debug, Default)]
-struct Signs {
+pub(super) struct Signs {
     /// The control groups of the first process.
-    cgroups: String,
+    pub(super) cgroups: String,
     /// Whether there's the file Docker leaves at the root of a container.
-    docker_file: bool,
+    pub(super) docker_file: bool,
     /// Whether there's the file Podman leaves in one.
-    podman_file: bool,
+    pub(super) podman_file: bool,
     /// What the first process is told it runs in, which only root can read,
     /// or what systemd notes of it for everyone else.
-    container: Option<String>,
+    pub(super) container: Option<String>,
     /// Who made the firmware.
-    bios_vendor: Option<String>,
+    pub(super) bios_vendor: Option<String>,
     /// Who made the machine.
-    maker: Option<String>,
+    pub(super) maker: Option<String>,
     /// What the machine's maker calls it.
-    product: Option<String>,
+    pub(super) product: Option<String>,
     /// What `uname -v` prints.
-    kernel_version: Option<String>,
+    pub(super) kernel_version: Option<String>,
     /// Whether OpenVZ's kernel is running, and not CloudLinux's, which has
     /// the same folder.
-    openvz: bool,
+    pub(super) openvz: bool,
     /// What the kernel says of this process.
-    status: String,
+    pub(super) status: String,
     /// What Xen lets this domain do, which it only says to its domains.
-    xen_rights: Option<String>,
+    pub(super) xen_rights: Option<String>,
     /// Whether a disk is one Xen gives a guest.
-    xen_disk: bool,
+    pub(super) xen_disk: bool,
+    /// What systemd knows this system by, which a container of its own has
+    /// one of too.
+    pub(super) machine_id: Option<String>,
 }
 
 /// What takes longer to read, and is only read when nothing else tells.
-trait Slower {
+pub(super) trait Slower {
     /// The PCI devices, in the order of their places on the bus.
     fn devices(&self) -> Vec<Device>;
     /// Whether the processor says it's one a hypervisor provides.
@@ -118,11 +122,18 @@ impl Slower for Kernel {
     }
 }
 
-/// The kind of machine this is. What the maker called it is read here and
-/// not taken from `dmi`, which on a board with no such record has another
-/// name for it.
-pub(crate) fn virtualization(_dmi: &Dmi) -> String {
-    Signs::read().kind(&Kernel).to_string()
+/// The kind of machine this is, and what it runs inside. What the maker
+/// called it is read here and not taken from `dmi`, which on a board with no
+/// such record has another name for it.
+pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
+    let signs = Signs::read();
+    let container = signs.container();
+    // A container is on a machine of some kind, which is told too.
+    let machine = signs.machine(&Kernel);
+    Virtualization {
+        kind: container.unwrap_or(machine).to_string(),
+        hypervisors: hypervisors(&signs, container, machine, &Kernel),
+    }
 }
 
 impl Signs {
@@ -147,14 +158,15 @@ impl Signs {
             xen_rights: read("/proc/xen/capabilities"),
             // One that's only a link was made by hand, for a guest of another kind.
             xen_disk: fs::symlink_metadata("/dev/xvda1").is_ok_and(|disk| !disk.is_symlink()),
+            machine_id: said(read("/etc/machine-id")),
         }
     }
 
-    /// The first kind there's a sign of, looked for in facter's order, and
-    /// then what facter leaves to `virt-what`.
-    fn kind(&self, slower: &impl Slower) -> &'static str {
-        self.container()
-            .or_else(|| self.by_firmware())
+    /// The kind of machine it is, whatever container it may be in on it: the
+    /// first there's a sign of, looked for in facter's order, and then what
+    /// facter leaves to `virt-what`.
+    pub(super) fn machine(&self, slower: &impl Slower) -> &'static str {
+        self.by_firmware()
             .or_else(|| self.openvz())
             .or_else(|| self.vserver())
             .or_else(|| self.xen())
@@ -167,16 +179,11 @@ impl Signs {
 
     /// A container is known by the control groups of its first process, by
     /// the file Docker or Podman leaves, or by what the first process is told.
-    fn container(&self) -> Option<&'static str> {
-        let groups = || self.cgroups.lines().filter_map(group);
-        if self.docker_file || groups().any(|group| within(group, "docker/")) {
+    pub(super) fn container(&self) -> Option<&'static str> {
+        if self.docker_file || self.docker_id().is_some() {
             return Some("docker");
         }
-        if groups().any(|group| {
-            group
-                .strip_prefix("/lxc/")
-                .is_some_and(|name| !name.is_empty())
-        }) {
+        if self.lxc_name().is_some() {
             return Some("lxc");
         }
         let told = self.container.as_deref().unwrap_or_default();
@@ -195,15 +202,42 @@ impl Signs {
         (self.kernel_version.as_deref() == Some("BrandZ virtual linux")).then_some("illumos-lx")
     }
 
+    /// What Docker knows the container by, which is where its control
+    /// groups are kept.
+    pub(super) fn docker_id(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        groups.find_map(|group| Some(group.split_once("docker/")?.1).filter(|id| !id.is_empty()))
+    }
+
+    /// What LXC calls the container, which its control groups are kept under.
+    pub(super) fn lxc_name(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        groups.find_map(|group| {
+            let name = group.strip_prefix("/lxc/")?.split('/').next()?;
+            (!name.is_empty()).then_some(name)
+        })
+    }
+
     /// OpenVZ numbers its containers, and the host they're on is number 0.
     fn openvz(&self) -> Option<&'static str> {
+        match self.openvz_number()? {
+            0 => Some("openvzhn"),
+            _ => Some("openvzve"),
+        }
+    }
+
+    /// The number OpenVZ gives this container, or this host.
+    pub(super) fn openvz_number(&self) -> Option<u64> {
         if !self.openvz {
             return None;
         }
-        match self.status_of(&["envID:"])? {
-            "0" => Some("openvzhn"),
-            _ => Some("openvzve"),
-        }
+        self.status_of(&["envID:"])?.parse().ok()
+    }
+
+    /// Whether Xen lets this domain control the others.
+    pub(super) fn controls_xen(&self) -> bool {
+        let rights = self.xen_rights.as_deref().unwrap_or_default();
+        rights.contains("control_d")
     }
 
     /// Linux-VServer does the same, under either of two names.
@@ -218,10 +252,10 @@ impl Signs {
     /// any with the device they're run through for it, which a guest can
     /// have too.
     fn xen(&self) -> Option<&'static str> {
-        match self.xen_rights.as_deref() {
-            Some(rights) if rights.contains("control_d") => Some("xen0"),
-            Some(_) => Some("xenu"),
-            None => self.xen_disk.then_some("xenu"),
+        if self.controls_xen() {
+            Some("xen0")
+        } else {
+            (self.xen_rights.is_some() || self.xen_disk).then_some("xenu")
         }
     }
 
@@ -270,12 +304,6 @@ fn flagged(processors: &str) -> bool {
 /// controls, as in `12:devices:/docker/0a1b2c`.
 fn group(line: &str) -> Option<&str> {
     line.splitn(3, ':').nth(2)
-}
-
-/// Whether a path goes on past something that's in it.
-fn within(path: &str, part: &str) -> bool {
-    path.split_once(part)
-        .is_some_and(|(_, rest)| !rest.is_empty())
 }
 
 /// What a process's environment has under a name. Each variable ends in a NUL.
@@ -340,6 +368,15 @@ mod tests {
 
         fn processor_is_provided(&self) -> bool {
             panic!("the processors were read")
+        }
+    }
+
+    impl Signs {
+        /// The kind the host is given: its container's, if it's in one, and
+        /// otherwise its machine's.
+        fn kind(&self, slower: &impl Slower) -> &'static str {
+            let container = self.container();
+            container.unwrap_or_else(|| self.machine(slower))
         }
     }
 
@@ -421,7 +458,8 @@ mod tests {
             bios_vendor: Some("Google".to_string()),
             ..product("Google Compute Engine")
         };
-        assert_eq!(contained.kind(&Unread), "docker");
+        assert_eq!(kind(&contained), "docker");
+        assert_eq!(contained.machine(&Unread), "gce");
     }
 
     #[test]

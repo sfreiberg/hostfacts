@@ -2,7 +2,7 @@
 
 hostfacts reports facts about the machine it runs on: the operating system,
 processors, memory, hostname, network addresses, hardware, mounted
-filesystems and whether it's a virtual machine. It's a Rust
+filesystems, and whether it's a virtual machine and of what kind. It's a Rust
 library with a command-line tool on top, along the lines of Puppet's
 [facter](https://github.com/puppetlabs/facter), and it uses facter's fact
 names wherever they make sense.
@@ -171,6 +171,12 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
 - Xen's first domain, `xen0`, is the one Xen lets control the others. facter
   takes any domain with the device they're run through for it. On FreeBSD and
   NetBSD the kernel calls every domain the same, so the first is `xenu` too.
+- `hypervisors` is on Linux and Windows only, as in facter. It's worked out
+  from the same signs as `virtual`, so a machine Microsoft made is only in
+  `hyperv` if it's a virtual one, where facter has every one of Microsoft's,
+  and Windows is in `kvm` by its kind, where facter looks for KVM's network
+  driver. VirtualBox's and VMware's versions aren't read yet, and facter's
+  `xen` fact, which lists the domains, isn't there.
 - One of Amazon's machines that's a whole machine to itself, such as
   `c5.metal`, is `physical`. facter has every one of Amazon's as `kvm`.
 - LXC is told by a control group under `/lxc/`. facter's rule for it never

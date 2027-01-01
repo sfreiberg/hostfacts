@@ -1,6 +1,7 @@
 //! Linux, which says what distribution it is in its `os-release` file.
 
 mod dhcp;
+mod hypervisors;
 mod limited;
 mod mounts;
 mod os_release;

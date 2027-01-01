@@ -3,6 +3,7 @@
 //! machine. The facts are named as facter names them, except where [`Facts`] says
 //! otherwise.
 
+mod hypervisors;
 mod mountpoints;
 mod networking;
 mod os;
@@ -68,6 +69,10 @@ use std::fmt;
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
+pub use hypervisors::{
+    Docker, HyperV, Hypervisors, Kvm, Lxc, OpenVz, SystemdNspawn, VirtualBox, Vmware, Xen,
+    XenContext,
+};
 pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
@@ -106,6 +111,8 @@ impl std::error::Error for Error {}
 ///   and `vmware` aren't run, so it has none of the kinds only they tell. A
 ///   virtual machine that nothing names is `generic`, or `qemu` if QEMU made
 ///   it, where facter has `physical`.
+/// - `hypervisors` has no versions for VirtualBox and VMware yet, and a
+///   machine Microsoft made is only in `hyperv` if it's a virtual one.
 /// - In `mountpoints`, a filesystem on Linux that doesn't say how full it is
 ///   within a second is given as holding nothing, and isn't waited for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -134,6 +141,11 @@ pub struct Facts {
     /// `kvm`, `vmware`, `hyperv` or `docker`.
     #[serde(rename = "virtual")]
     pub virtualization: String,
+    /// Each hypervisor or container it runs inside, with what's known of it.
+    /// Left out if it's in none, and on a Mac, FreeBSD and NetBSD, as in
+    /// facter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hypervisors: Option<Hypervisors>,
     /// Every filesystem that's mounted, by the path it's mounted at. Left out
     /// if they couldn't be listed, which `errors` then says, and on Windows,
     /// whose volumes aren't read yet.
@@ -301,8 +313,9 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             platform::dhcp_servers(),
         ),
         dmi,
-        is_virtual: virtualization::is_virtual(&virtualization),
-        virtualization,
+        is_virtual: virtualization::is_virtual(&virtualization.kind),
+        virtualization: virtualization.kind,
+        hypervisors: virtualization.hypervisors,
         mountpoints,
         filesystems: mounts.filesystems,
         services: platform::services(),

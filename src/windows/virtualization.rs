@@ -3,7 +3,8 @@
 use windows_registry::LOCAL_MACHINE;
 
 use crate::Dmi;
-use crate::virtualization::PHYSICAL;
+use crate::hypervisors::{HyperV, Hypervisors, Kvm, VirtualBox, Vmware, Xen, XenContext};
+use crate::virtualization::{PHYSICAL, Virtualization};
 
 /// What the models of virtual machines start with, and the kind each is.
 const MODELS: [(&str, &str); 8] = [
@@ -26,10 +27,42 @@ const VIRTIO: &str = "VEN_1AF4&DEV_10";
 
 /// The kind of machine this is. A virtual one's maker and model are its
 /// hypervisor's, which is how facter tells too.
-pub(crate) fn virtualization(dmi: &Dmi) -> String {
+pub(crate) fn virtualization(dmi: &Dmi) -> Virtualization {
     let manufacturer = dmi.manufacturer.as_deref().unwrap_or_default();
     let model = dmi.product.name.as_deref().unwrap_or_default();
-    kind(manufacturer, model, has_virtio).to_string()
+    let kind = kind(manufacturer, model, has_virtio);
+    Virtualization {
+        kind: kind.to_string(),
+        hypervisors: hypervisors(kind, manufacturer, model),
+    }
+}
+
+/// What a machine of this kind runs inside, or nothing if it's a physical
+/// one or of a kind there's nothing more to say of.
+fn hypervisors(kind: &str, manufacturer: &str, model: &str) -> Option<Hypervisors> {
+    let on = |named: &str| kind == named;
+    let hypervisors = Hypervisors {
+        hyperv: on("hyperv").then_some(HyperV {}),
+        // KVM is behind Google's machines and OpenStack's as well as its own.
+        kvm: matches!(kind, "kvm" | "gce" | "openstack").then(|| Kvm {
+            google: manufacturer == "Google",
+            openstack: model.starts_with("OpenStack"),
+            amazon: manufacturer.starts_with("Amazon"),
+        }),
+        virtualbox: on("virtualbox").then_some(VirtualBox {}),
+        vmware: on("vmware").then_some(Vmware {}),
+        // A domain Xen makes up the hardware for is named so by its maker.
+        xen: on("xen").then(|| Xen {
+            context: if model.starts_with("HVM") {
+                XenContext::Hvm
+            } else {
+                XenContext::Pv
+            },
+            privileged: None,
+        }),
+        ..Hypervisors::default()
+    };
+    (!hypervisors.is_empty()).then_some(hypervisors)
 }
 
 /// Whether Windows has seen a virtio device.
@@ -117,6 +150,64 @@ mod tests {
         assert_eq!(kind("", "", unasked), PHYSICAL);
         // One of Amazon's that's a whole machine to itself.
         assert_eq!(kind("Amazon EC2", "c5.metal", unasked), PHYSICAL);
+    }
+
+    #[test]
+    fn what_a_machine_runs_inside_follows_from_its_kind() {
+        assert_eq!(hypervisors(PHYSICAL, "Dell Inc.", "PowerEdge R650"), None);
+        // A kind there's nothing more to say of.
+        assert_eq!(hypervisors("qemu", "QEMU", "Standard PC"), None);
+
+        let only = |hypervisors: Hypervisors| Some(hypervisors);
+        assert_eq!(
+            hypervisors("hyperv", "Microsoft Corporation", "Virtual Machine"),
+            only(Hypervisors {
+                hyperv: Some(HyperV {}),
+                ..Hypervisors::default()
+            })
+        );
+        let kvm = |kvm: Kvm| {
+            only(Hypervisors {
+                kvm: Some(kvm),
+                ..Hypervisors::default()
+            })
+        };
+        assert_eq!(
+            hypervisors("kvm", "QEMU", "Standard PC"),
+            kvm(Kvm::default())
+        );
+        assert_eq!(
+            hypervisors("gce", "Google", "Google Compute Engine"),
+            kvm(Kvm {
+                google: true,
+                ..Kvm::default()
+            })
+        );
+        assert_eq!(
+            hypervisors("openstack", "OpenStack Foundation", "OpenStack Nova"),
+            kvm(Kvm {
+                openstack: true,
+                ..Kvm::default()
+            })
+        );
+        assert_eq!(
+            hypervisors("kvm", "Amazon EC2", "t3.micro"),
+            kvm(Kvm {
+                amazon: true,
+                ..Kvm::default()
+            })
+        );
+        let xen = |context| {
+            only(Hypervisors {
+                xen: Some(Xen {
+                    context,
+                    privileged: None,
+                }),
+                ..Hypervisors::default()
+            })
+        };
+        assert_eq!(hypervisors("xen", "Xen", "HVM domU"), xen(XenContext::Hvm));
+        assert_eq!(hypervisors("xen", "Xen", "PV domU"), xen(XenContext::Pv));
     }
 
     #[test]

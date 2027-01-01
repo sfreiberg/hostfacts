@@ -203,3 +203,20 @@ fn the_kind_of_machine_is_told_by_the_model_windows_gives() {
         assert!(facts.is_virtual);
     }
 }
+
+#[test]
+fn what_the_host_runs_inside_agrees_with_its_kind() {
+    let facts = facts();
+    let inside = facts.hypervisors.unwrap_or_default();
+    let kind = facts.virtualization.as_str();
+    assert_eq!(inside.hyperv.is_some(), kind == "hyperv");
+    assert_eq!(inside.vmware.is_some(), kind == "vmware");
+    assert_eq!(inside.virtualbox.is_some(), kind == "virtualbox");
+    assert_eq!(
+        inside.kvm.is_some(),
+        ["kvm", "gce", "openstack"].contains(&kind)
+    );
+    if kind == "physical" {
+        assert!(inside.is_empty());
+    }
+}
