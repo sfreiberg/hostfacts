@@ -11,10 +11,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-/// The paths that were asked after and haven't been answered for, each with a
-/// thread still waiting. They aren't asked after again until they are, so a
-/// program that gathers the facts over and over has one thread waiting for a
-/// server that's gone, and not one more each time.
+/// The paths whose answers didn't come in time, each with a thread still
+/// waiting for it. They aren't asked after again until it comes, so a program
+/// that gathers the facts over and over has one thread waiting for a server
+/// that's gone, and not one more each time.
+///
+/// A path is only here once it's been too long. One that's being asked after
+/// just now can be asked after by another at once, and both are answered.
 static UNANSWERED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 fn unanswered() -> MutexGuard<'static, BTreeSet<String>> {
@@ -46,10 +49,10 @@ impl<Answer: Send + 'static> Asker<Answer> {
         }
     }
 
-    /// The answer for a path, unless it doesn't come in time, or hasn't yet
-    /// from being asked before.
+    /// The answer for a path, unless it doesn't come in time, or didn't when
+    /// it was asked before and still hasn't.
     pub(crate) fn answer_for(&mut self, path: &str) -> Option<Answer> {
-        if !unanswered().insert(path.to_string()) {
+        if unanswered().contains(path) {
             return None;
         }
         if self.worker.is_none() {
@@ -57,12 +60,21 @@ impl<Answer: Send + 'static> Asker<Answer> {
         }
         let worker = self.worker.as_ref()?;
         worker.paths.send(path.to_string()).ok()?;
-        let answer = worker.answers.recv_timeout(self.limit).ok();
-        if answer.is_none() {
+        if let Ok(answer) = worker.answers.recv_timeout(self.limit) {
+            return Some(answer);
+        }
+        unanswered().insert(path.to_string());
+        // The worker forgets a path once it has answered for it. An answer
+        // that came just as the time ran out may have been forgotten before
+        // the path was noted, so it's looked for once more.
+        let late = worker.answers.try_recv().ok();
+        if late.is_some() {
+            unanswered().remove(path);
+        } else {
             // It's left to its waiting, and the next is asked by another.
             self.worker = None;
         }
-        answer
+        late
     }
 }
 
@@ -74,9 +86,11 @@ impl<Answer: Send + 'static> Worker<Answer> {
         let (answered, answers) = channel();
         let work = move || {
             for path in asked {
-                let answer = ask(&path);
+                // The answer is sent before the path is forgotten, so that
+                // whoever gave up on it finds one or the other.
+                let heard = answered.send(ask(&path));
                 unanswered().remove(&path);
-                if answered.send(answer).is_err() {
+                if heard.is_err() {
                     break;
                 }
             }
@@ -124,6 +138,23 @@ mod tests {
         asker.limit = LONG;
         assert_eq!(asker.answer_for("/answers/after"), Some(14));
         assert!(!unanswered().contains("/answers/after"));
+    }
+
+    #[test]
+    fn a_path_asked_after_by_two_at_once_is_answered_for_both() {
+        use std::sync::Barrier;
+
+        /// Only lets an answer go once two are being worked out together.
+        static TOGETHER: Barrier = Barrier::new(2);
+        fn together(path: &str) -> usize {
+            TOGETHER.wait();
+            path.len()
+        }
+
+        let ask = || Asker::new(together, LONG).answer_for("/asked/at/once");
+        let other = thread::spawn(ask);
+        assert_eq!(ask(), Some(14));
+        assert_eq!(other.join().unwrap(), Some(14));
     }
 
     #[test]
