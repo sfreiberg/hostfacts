@@ -5,6 +5,7 @@ mod mounts;
 mod os_release;
 mod privacy;
 mod route;
+mod space;
 mod topology;
 
 use sysinfo::System;

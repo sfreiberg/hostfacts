@@ -16,7 +16,7 @@ use crate::status::Status;
 use crate::version::BuildInfo;
 
 /// Prints facts about this machine: its system, processors, memory, names,
-/// addresses and hardware.
+/// addresses, hardware and what it has mounted.
 #[derive(Debug, Parser)]
 #[command(
     name = "hostfacts",

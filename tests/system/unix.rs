@@ -44,7 +44,7 @@ fn the_root_is_mounted_as_df_says() {
     // Some filesystems share their room with others and change size as those
     // fill, so it's as `df` says to within a part in a hundred.
     let said: u64 = fields[1].parse::<u64>().unwrap() * 1024;
-    let size = root.space.as_ref().unwrap().size_bytes;
+    let size = root.space.size_bytes;
     assert!(size.abs_diff(said) <= said / 100, "{size} and {said}");
 }
 
@@ -53,9 +53,8 @@ fn every_mount_listed_is_at_a_path_and_no_fuller_than_full() {
     for (path, mountpoint) in facts().mountpoints.unwrap() {
         assert!(path.starts_with('/'), "{path}");
         assert!(!mountpoint.filesystem.is_empty(), "{path}");
-        if let Some(space) = mountpoint.space {
-            assert!(space.used_bytes <= space.size_bytes, "{path}");
-            assert!(space.capacity.ends_with('%'), "{path}");
-        }
+        let space = mountpoint.space;
+        assert!(space.used_bytes <= space.size_bytes, "{path}");
+        assert!(space.capacity.ends_with('%'), "{path}");
     }
 }

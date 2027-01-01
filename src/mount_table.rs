@@ -28,13 +28,38 @@ pub(crate) fn mountpoints(
         let set = options.iter().filter(|(bit, _)| mount.flags & bit != 0);
         let mountpoint = Mountpoint {
             options: set.map(|(_, name)| (*name).to_string()).collect(),
-            space: Some(mount.space),
+            space: mount.space,
             device: mount.device,
             filesystem: mount.filesystem,
         };
         (mount.path, mountpoint)
     });
     mounted.collect()
+}
+
+/// Everything of one kind that the kernel lists, or why it wouldn't list them.
+/// `ask` is given somewhere to write them and how many bytes there's room
+/// for, or nowhere and none, and says how many there are, or less than none
+/// if it failed.
+///
+/// # Safety
+///
+/// `ask` has to write whole ones, as the kernel does, and no more of them
+/// than there's room for.
+pub(crate) unsafe fn asked<T>(
+    ask: impl Fn(*mut T, usize) -> libc::c_int,
+) -> Result<Vec<T>, String> {
+    let failed = || std::io::Error::last_os_error().to_string();
+    // With nowhere to write them, it only says how many there are.
+    let count = usize::try_from(ask(std::ptr::null_mut(), 0)).map_err(|_| failed())?;
+    // Room for a few more, in case something is mounted meanwhile.
+    let mut listed = Vec::<T>::with_capacity(count + 8);
+    let room = listed.capacity() * size_of::<T>();
+    let filled = usize::try_from(ask(listed.as_mut_ptr(), room)).map_err(|_| failed())?;
+    // SAFETY: it wrote as many as it says, which is no more than there's room
+    // for.
+    unsafe { listed.set_len(filled.min(listed.capacity())) };
+    Ok(listed)
 }
 
 /// The text in one of the kernel's fields, which ends with a NUL if it's
@@ -75,7 +100,7 @@ mod tests {
         assert_eq!(root.device, "device of /");
         assert_eq!(root.filesystem, "ufs");
         assert_eq!(root.options, ["read-only", "local"]);
-        assert_eq!(root.space.as_ref().unwrap().capacity, "40.00%");
+        assert_eq!(root.space.capacity, "40.00%");
         assert!(mountpoints["/home"].options.is_empty());
     }
 

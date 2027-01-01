@@ -100,8 +100,9 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   `bindings` and `bindings6`. NetBSD's privacy addresses aren't told apart yet.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
-- `mountpoints` doesn't say how full a network share is on Linux. To say, the
-  kernel asks the server, and a server that's gone never answers. facter asks.
+- In `mountpoints`, a filesystem on Linux gets a second to say how full it
+  is, and one that doesn't is given as holding nothing. facter waits, and a
+  share whose server is gone never answers.
 - In `mountpoints`, Linux's `/dev/root` is given as the device the kernel was
   started from when that's a path. facter also looks one up from a `PARTUUID`.
 

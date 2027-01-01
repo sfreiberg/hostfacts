@@ -15,11 +15,10 @@ pub struct Mountpoint {
     /// `readonly` on a Mac. A Mac leaves it out of a mount with none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
-    /// How much it holds and how full it is. Left out for a share on Linux,
-    /// which would have to ask the server, and a server that's gone never
-    /// answers.
+    /// How much it holds and how full it is. One that won't say, or on Linux
+    /// doesn't within a second, is given as holding nothing.
     #[serde(flatten)]
-    pub space: Option<Space>,
+    pub space: Space,
 }
 
 /// How much a filesystem holds and how full it is, in bytes and as facter
@@ -47,7 +46,7 @@ mod tests {
             device: "/dev/sda1".to_string(),
             filesystem: "ext4".to_string(),
             options: vec!["rw".to_string()],
-            space: Some(Space {
+            space: Space {
                 size_bytes: 4096,
                 available_bytes: 1024,
                 used_bytes: 3072,
@@ -55,7 +54,7 @@ mod tests {
                 size: "4.00 KiB".to_string(),
                 available: "1.00 KiB".to_string(),
                 used: "3.00 KiB".to_string(),
-            }),
+            },
         };
         let written = serde_json::to_value(&mountpoint).unwrap();
         let expected = serde_json::json!({
@@ -72,11 +71,10 @@ mod tests {
         });
         assert_eq!(written, expected);
 
-        // A share that isn't asked, mounted with nothing to say of how.
-        mountpoint.space = None;
+        // One that's mounted with nothing to say of how.
         mountpoint.options.clear();
         let written = serde_json::to_value(&mountpoint).unwrap();
-        let expected = serde_json::json!({ "device": "/dev/sda1", "filesystem": "ext4" });
-        assert_eq!(written, expected);
+        assert!(written.get("options").is_none());
+        assert_eq!(written["device"], "/dev/sda1");
     }
 }

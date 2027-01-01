@@ -1,5 +1,5 @@
 //! What a host is, as opposed to what it's doing: its system, processors, memory,
-//! names, addresses and hardware. The facts are named as facter names them, except
+//! names, addresses, hardware and what it has mounted. The facts are named as facter names them, except
 //! where [`Facts`] says otherwise.
 
 mod mountpoints;
@@ -98,7 +98,8 @@ impl std::error::Error for Error {}
 /// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
 /// - Memory is in bytes only.
 /// - `services` lists what's installed, which facter has no fact for.
-/// - `mountpoints` doesn't say how full a network share is on Linux.
+/// - In `mountpoints`, a filesystem on Linux that doesn't say how full it is
+///   within a second is given as holding nothing, and isn't waited for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Facts {
     /// `Linux`, `Darwin`, `windows`, `FreeBSD` or `NetBSD`.

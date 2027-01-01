@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(mountpoints.len(), 1);
         let root = &mountpoints["/"];
         assert_eq!(root.options, ["read-only"]);
-        let space = root.space.as_ref().unwrap();
+        let space = &root.space;
         assert_eq!((space.size_bytes, space.available_bytes), (1000, 300));
         assert_eq!(space.used_bytes, 600);
         assert_eq!(space.capacity, "66.67%");

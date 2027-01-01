@@ -1,12 +1,11 @@
 //! NetBSD.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
-use crate::mount_table::{Listed as ListedMount, Options, text};
+use crate::mount_table::{self, Listed as ListedMount, Options, text};
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
@@ -46,23 +45,15 @@ pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, Strin
 /// what it already knows of each, so a share whose server is gone isn't waited
 /// for.
 fn listed_mounts() -> Result<Vec<ListedMount>, String> {
-    let failed = || std::io::Error::last_os_error().to_string();
-    // SAFETY: with nowhere to write them, it only says how many there are.
-    let count = unsafe { libc::getvfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
-    let count = usize::try_from(count).map_err(|_| failed())?;
-    // Room for a few more, in case something is mounted meanwhile.
-    let mut mounts = Vec::<MaybeUninit<libc::statvfs>>::with_capacity(count + 8);
-    let room = mounts.capacity() * size_of::<libc::statvfs>();
-    // SAFETY: it's told how much room there is, and writes no more than fits.
-    let filled = unsafe { libc::getvfsstat(mounts.as_mut_ptr().cast(), room, libc::MNT_NOWAIT) };
-    let filled = usize::try_from(filled).map_err(|_| failed())?;
-    // SAFETY: it said how many it filled in, which is no more than there's
-    // room for.
-    unsafe { mounts.set_len(filled.min(mounts.capacity())) };
+    // SAFETY: it writes whole mounts where it's told to, and no more of them
+    // than there's room for.
+    let mounts = unsafe {
+        mount_table::asked(|mounts: *mut libc::statvfs, room| {
+            libc::getvfsstat(mounts, room, libc::MNT_NOWAIT)
+        })
+    }?;
 
     let described = mounts.into_iter().map(|mount| {
-        // SAFETY: it's one of those the kernel filled in.
-        let mount = unsafe { mount.assume_init() };
         let bytes = |blocks: u64| blocks.saturating_mul(wide(mount.f_frsize));
         ListedMount {
             path: text(&mount.f_mntonname),
