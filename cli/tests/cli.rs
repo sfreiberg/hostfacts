@@ -20,12 +20,14 @@ fn the_facts_are_printed_for_a_person_to_read() {
     let printed = printed(&output);
     // The kernel comes first, as it does among the facts.
     let first = printed.lines().next().unwrap();
-    assert!(first.starts_with("kernel: "), "{first}");
-    assert!(printed.lines().any(|line| line == "os"), "{printed}");
-    assert!(
-        printed.lines().any(|line| line.starts_with("  count: ")),
-        "{printed}"
-    );
+    assert!(first.starts_with("kernel "), "{first}");
+    // Each fact is under its full name, and the values are lined up.
+    let named = |name: &str| printed.lines().find(|line| line.starts_with(name));
+    let count = named("processors.count ").expect(&printed);
+    let os = named("os.name ").expect(&printed);
+    let value_at =
+        |line: &str| line.len() - line.trim_start_matches(|c| c != ' ').trim_start().len();
+    assert_eq!(value_at(count), value_at(os), "{printed}");
     assert!(printed.ends_with('\n'));
 }
 
@@ -44,10 +46,13 @@ fn both_ways_of_printing_say_the_same_kernel() {
     let facts: serde_json::Value = serde_json::from_str(&printed(&hostfacts(&["--json"]))).unwrap();
     let kernel = facts["kernel"].as_str().unwrap();
     let readable = printed(&hostfacts(&[]));
-    assert_eq!(
-        readable.lines().next(),
-        Some(format!("kernel: {kernel}").as_str())
-    );
+    let first: Vec<&str> = readable
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert_eq!(first, ["kernel", kernel]);
 }
 
 #[test]

@@ -17,15 +17,13 @@ on all five.
 cargo run -p hostfacts-cli
 ```
 
-prints every fact, each on a line under the fact it's part of:
+prints every fact on a line of its own, under its full name:
 
 ```
-kernel: Linux
-os
-  name: Ubuntu
-  family: Debian
-  release
-    full: 24.04
+kernel           Linux
+os.name          Ubuntu
+os.family        Debian
+os.release.full  24.04
 ```
 
 `--json` prints them as JSON, for a program to read. Picking out single facts
