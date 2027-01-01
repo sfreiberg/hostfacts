@@ -36,8 +36,52 @@ reader of the older YAML 1.1, such as Ruby's, takes a few more shapes for
 numbers, `1,000` and `02:00` among them. No fact has those shapes today, but an
 interface or a service could be named so. JSON has no such doubt.
 
+`-q`, or `--query`, takes a filter that picks facts out. It's written in
+[jq](https://jqlang.org)'s language:
+
+```
+$ hostfacts -q .os.name
+Ubuntu
+$ hostfacts -q '.networking.interfaces | keys'
+- eth0
+- lo
+$ hostfacts -o json -q '.networking.interfaces | to_entries[] | select(.value.mtu > 1500) | .key'
+"lo"
+```
+
+A name with a dot or a space in it is quoted, as in
+`.networking.interfaces."eth0.100".ip`. `-r`, or `--raw-output`, prints text
+that's picked out as it is, without the quotes a format would put on it, which
+is what a shell script wants:
+
+```
+major=$(hostfacts -r -q .os.release.major)
+```
+
+With `-r`, what's printed is lines for a shell, with no `---` between them, so
+it isn't YAML to read back.
+
+A fact that isn't there is picked out as `null`, and that's still success.
+`-e`, or `--exit-status`, makes the status 6 when the last thing picked out is
+`null` or `false`, or nothing is picked out at all, so a script can tell:
+
+```
+if major=$(hostfacts -e -r -q .os.release.major); then
+```
+
+A filter can't reach past what it's given. It has no `env` or `$ENV` to read
+the environment, no `now`, `localtime` or `strptime` to read the clock and the
+timezone, no `halt` to end the program, and no `input` to read anything more,
+so what it gives depends on the facts alone. What it picks out can be lists and
+objects up to 20 deep, one in another, or as deep as `--max-depth` says, up to
+100.
+
+The filters are run by [jaq](https://github.com/01mf02/jaq), which differs
+from jq in some smaller ways that its own page lists.
+
 `hostfacts version` prints the version, the commit it was built from, the Rust
-compiler that built it, and when. It takes `-o` too.
+compiler that built it, and when. It takes `-o`, `-q`, `-r` and `-e` too, so
+`hostfacts version -r -q .commit` prints the commit alone.
 
 Its exit status says how it went:
 
@@ -45,9 +89,11 @@ Its exit status says how it went:
 |---|---|
 | 0 | Everything asked for was printed. |
 | 1 | No facts could be gathered. |
-| 2 | The arguments made no sense. |
+| 2 | The arguments or the filter made no sense. |
 | 3 | Some facts couldn't be gathered, and the rest were printed. |
 | 4 | What was asked for couldn't be written out. |
+| 5 | The filter failed on these facts. |
+| 6 | With `--exit-status`, the filter picked out nothing, or `null` or `false` last. |
 | 141 | Whatever was reading stopped before the end. |
 
 ## Using the library

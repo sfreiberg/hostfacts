@@ -37,15 +37,19 @@ fn the_facts_are_printed_as_json_when_asked() {
     assert!(facts["networking"].is_object());
 }
 
-#[test]
-fn both_formats_say_the_same_kernel() {
+/// This host's kernel, as the facts have it.
+fn kernel() -> String {
     let facts: serde_json::Value =
         serde_json::from_str(&printed(&hostfacts(&["-o", "json"]))).unwrap();
-    let kernel = facts["kernel"].as_str().unwrap();
+    facts["kernel"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn both_formats_say_the_same_kernel() {
     let yaml = printed(&hostfacts(&[]));
     assert_eq!(
         yaml.lines().next(),
-        Some(format!("kernel: {kernel}").as_str())
+        Some(format!("kernel: {}", kernel()).as_str())
     );
 }
 
@@ -93,6 +97,107 @@ fn a_reader_that_stops_early_is_no_complaint_but_is_not_success() {
 }
 
 #[test]
+fn a_filter_picks_facts_out() {
+    let kernel = kernel();
+    let output = hostfacts(&["-q", ".kernel"]);
+    assert!(output.status.success());
+    assert_eq!(printed(&output), format!("{kernel}\n"));
+
+    // More than one thing, in the other format, with text as it is. Giving
+    // `-r` twice is no more than giving it once.
+    let several = printed(&hostfacts(&[
+        "--query",
+        ".kernel, (.processors.count > 0)",
+        "-o",
+        "json",
+        "-r",
+        "-r",
+    ]));
+    assert_eq!(several, format!("{kernel}\ntrue\n"));
+}
+
+#[test]
+fn a_filter_with_no_end_stops_when_its_reader_does() {
+    // A pipe whose reading end is closed before the program starts, as
+    // `head` closes its own once it has what it wants.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
+        // It would end, but not soon, so a filter that isn't stopped is noticed.
+        .args(["-q", "limit(100000000; repeat(.kernel))"])
+        .stdout(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(141));
+}
+
+#[test]
+fn a_filter_cannot_read_the_environment_it_runs_in() {
+    for filter in ["env", "env.HOME", "$ENV.HOME", "now", "halt"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
+            .args(["-q", filter])
+            .env("HOSTFACTS_TEST_SECRET", "not-to-be-printed")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{filter}");
+        assert!(output.stdout.is_empty(), "{filter}");
+        let complaint = String::from_utf8_lossy(&output.stderr);
+        assert!(!complaint.contains("not-to-be-printed"), "{complaint}");
+    }
+}
+
+#[test]
+fn a_filter_picks_from_the_version_too() {
+    // With the filter before the subcommand, and how to print it after.
+    let output = hostfacts(&["-q", ".version", "version", "-r"]);
+    assert!(output.status.success());
+    assert_eq!(printed(&output), format!("{}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn the_status_says_a_fact_is_not_there_when_asked_to() {
+    let missing = hostfacts(&["version", "-e", "-r", "-q", ".nothing"]);
+    assert_eq!(missing.status.code(), Some(6));
+    assert_eq!(printed(&missing), "null\n");
+    assert!(
+        hostfacts(&["version", "-e", "-q", ".version"])
+            .status
+            .success()
+    );
+    // It's about a filter, and refused without one.
+    assert_eq!(hostfacts(&["-e"]).status.code(), Some(2));
+}
+
+#[test]
+fn what_a_filter_says_while_it_runs_is_heard() {
+    let output = hostfacts(&["-q", ".kernel | debug | length"]);
+    assert!(output.status.success());
+    // The kernel's name goes to whoever's watching, marked as jq marks it,
+    // and its length is printed.
+    let heard = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(heard, format!("[\"DEBUG:\",\"{}\"]\n", kernel()));
+    assert_eq!(printed(&output), format!("{}\n", kernel().len()));
+}
+
+#[test]
+fn a_filter_that_makes_no_sense_is_refused_and_one_that_fails_says_so() {
+    let unreadable = hostfacts(&["-q", ".os |"]);
+    assert_eq!(unreadable.status.code(), Some(2));
+    assert!(unreadable.stdout.is_empty());
+    let complaint = String::from_utf8_lossy(&unreadable.stderr);
+    assert!(
+        complaint.contains("the filter can't be read"),
+        "{complaint}"
+    );
+
+    let failed = hostfacts(&["-q", ".kernel | keys"]);
+    assert_eq!(failed.status.code(), Some(5));
+    assert!(failed.stdout.is_empty());
+    let complaint = String::from_utf8_lossy(&failed.stderr);
+    assert!(complaint.contains("the filter failed"), "{complaint}");
+}
+
+#[test]
 fn it_says_how_it_is_used() {
     let output = hostfacts(&["--help"]);
     assert!(output.status.success());
@@ -104,13 +209,21 @@ fn it_says_how_it_is_used() {
     assert!(help.contains("Prints facts about this machine"), "{help}");
     for status in [
         "  0  everything asked",
-        "  2  the arguments",
+        "  2  the arguments or the filter",
+        "  5  the filter failed",
+        "  6  with --exit-status",
         "  3  some facts",
         "141  whatever",
     ] {
         assert!(help.contains(status), "{status} in {help}");
     }
     assert!(help.contains("Usage: hostfacts"), "{help}");
+    assert!(
+        help.contains("-q, --query <FILTER>")
+            && help.contains("-r, --raw-output")
+            && help.contains("-e, --exit-status"),
+        "{help}"
+    );
     // And what else it can be asked for.
     assert!(help.contains("version  Print the version"), "{help}");
 }
@@ -144,9 +257,14 @@ fn it_says_what_build_it_is() {
 
 #[test]
 fn a_command_it_does_not_have_is_refused() {
-    let output = hostfacts(&["no-such-command"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    // Nor is a filter taken without the option that says it's one.
+    for word in ["nosuchcommand", ".os.name"] {
+        let output = hostfacts(&[word]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let complaint = String::from_utf8_lossy(&output.stderr);
+        assert!(complaint.contains(word), "{complaint}");
+    }
 }
 
 #[test]

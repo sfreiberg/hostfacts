@@ -7,22 +7,29 @@ use std::process::ExitCode;
 pub(crate) enum Status {
     Complete,
     NothingGathered,
-    /// clap exits with this itself. It's here to be listed with the others.
+    /// What clap exits with for arguments it can't make sense of, and what a
+    /// filter that can't be read is refused with.
     BadArguments,
     SomeFactsMissing,
     NotWritten,
+    /// What `jq` exits with when a filter fails on what it's given.
+    FilterFailed,
+    /// Only with `--exit-status`, which asks for it.
+    NothingPicked,
     /// A shell reports 141 for a program stopped because its reader went
     /// away, which is what this amounts to.
     ReaderLeft,
 }
 
 impl Status {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Complete,
         Self::NothingGathered,
         Self::BadArguments,
         Self::SomeFactsMissing,
         Self::NotWritten,
+        Self::FilterFailed,
+        Self::NothingPicked,
         Self::ReaderLeft,
     ];
 
@@ -33,6 +40,8 @@ impl Status {
             Self::BadArguments => 2,
             Self::SomeFactsMissing => 3,
             Self::NotWritten => 4,
+            Self::FilterFailed => 5,
+            Self::NothingPicked => 6,
             Self::ReaderLeft => 141,
         }
     }
@@ -41,9 +50,13 @@ impl Status {
         match self {
             Self::Complete => "everything asked for was printed",
             Self::NothingGathered => "no facts could be gathered",
-            Self::BadArguments => "the arguments made no sense",
+            Self::BadArguments => "the arguments or the filter made no sense",
             Self::SomeFactsMissing => "some facts couldn't be gathered, and the rest were printed",
             Self::NotWritten => "what was asked for couldn't be written out",
+            Self::FilterFailed => "the filter failed on these facts",
+            Self::NothingPicked => {
+                "with --exit-status, the filter picked out nothing, or null or false last"
+            }
             Self::ReaderLeft => "whatever was reading stopped before the end",
         }
     }
