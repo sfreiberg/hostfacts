@@ -17,20 +17,23 @@ on all five.
 cargo run -p hostfacts-cli
 ```
 
-prints every fact on a line of its own, under its full name:
+prints every fact as YAML:
 
-```
-kernel           Linux
-os.name          Ubuntu
-os.family        Debian
-os.release.full  24.04
+```yaml
+kernel: Linux
+os:
+  name: Ubuntu
+  family: Debian
+  release:
+    full: "24.04"
 ```
 
-`--json` prints them as JSON, for a program to read.
+`--json` prints them as JSON.
 
 It exits with 0 when every fact was gathered, and with 3 when some couldn't be
-and the rest were printed, saying which on standard error. Picking out single facts
-and printing YAML come next.
+and the rest were printed, saying which on standard error.
+
+Picking out single facts comes next.
 
 ## Using the library
 

@@ -14,21 +14,17 @@ fn printed(output: &Output) -> String {
 }
 
 #[test]
-fn the_facts_are_printed_for_a_person_to_read() {
-    let output = hostfacts(&[]);
-    assert!(output.status.success());
-    let printed = printed(&output);
-    // The kernel comes first, as it does among the facts.
-    let first = printed.lines().next().unwrap();
-    assert!(first.starts_with("kernel "), "{first}");
-    // Each fact is under its full name, and the values are lined up.
-    let named = |name: &str| printed.lines().find(|line| line.starts_with(name));
-    let count = named("processors.count ").expect(&printed);
-    let os = named("os.name ").expect(&printed);
-    let value_at =
-        |line: &str| line.len() - line.trim_start_matches(|c| c != ' ').trim_start().len();
-    assert_eq!(value_at(count), value_at(os), "{printed}");
-    assert!(printed.ends_with('\n'));
+fn the_facts_are_printed_as_yaml_unless_something_else_is_asked_for() {
+    for arguments in [&[][..], &["--yaml"]] {
+        let output = hostfacts(arguments);
+        assert!(output.status.success());
+        let printed = printed(&output);
+        // The kernel comes first, as it does among the facts.
+        let first = printed.lines().next().unwrap();
+        assert!(first.starts_with("kernel: "), "{first}");
+        assert!(printed.lines().any(|line| line == "os:"), "{printed}");
+        assert!(printed.ends_with('\n'));
+    }
 }
 
 #[test]
@@ -42,17 +38,21 @@ fn the_facts_are_printed_as_json_when_asked() {
 }
 
 #[test]
-fn both_ways_of_printing_say_the_same_kernel() {
+fn both_formats_say_the_same_kernel() {
     let facts: serde_json::Value = serde_json::from_str(&printed(&hostfacts(&["--json"]))).unwrap();
     let kernel = facts["kernel"].as_str().unwrap();
-    let readable = printed(&hostfacts(&[]));
-    let first: Vec<&str> = readable
-        .lines()
-        .next()
-        .unwrap()
-        .split_whitespace()
-        .collect();
-    assert_eq!(first, ["kernel", kernel]);
+    let yaml = printed(&hostfacts(&[]));
+    assert_eq!(
+        yaml.lines().next(),
+        Some(format!("kernel: {kernel}").as_str())
+    );
+}
+
+#[test]
+fn only_one_format_can_be_asked_for() {
+    let output = hostfacts(&["--yaml", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn it_says_how_it_is_used() {
     let output = hostfacts(&["--help"]);
     assert!(output.status.success());
     let help = printed(&output);
-    assert!(help.contains("--json"), "{help}");
+    assert!(help.contains("--json") && help.contains("--yaml"), "{help}");
     // What it's for, and what its exit status means.
     assert!(help.contains("Prints facts about this machine"), "{help}");
     assert!(help.contains("Exit status:"), "{help}");
