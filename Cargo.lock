@@ -348,6 +348,7 @@ dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
+ "log",
  "serde",
  "serde-saphyr",
  "serde_json",

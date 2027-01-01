@@ -37,15 +37,19 @@ fn the_facts_are_printed_as_json_when_asked() {
     assert!(facts["networking"].is_object());
 }
 
-#[test]
-fn both_formats_say_the_same_kernel() {
+/// This host's kernel, as the facts have it.
+fn kernel() -> String {
     let facts: serde_json::Value =
         serde_json::from_str(&printed(&hostfacts(&["-o", "json"]))).unwrap();
-    let kernel = facts["kernel"].as_str().unwrap();
+    facts["kernel"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn both_formats_say_the_same_kernel() {
     let yaml = printed(&hostfacts(&[]));
     assert_eq!(
         yaml.lines().next(),
-        Some(format!("kernel: {kernel}").as_str())
+        Some(format!("kernel: {}", kernel()).as_str())
     );
 }
 
@@ -94,31 +98,61 @@ fn a_reader_that_stops_early_is_no_complaint_but_is_not_success() {
 
 #[test]
 fn a_filter_picks_facts_out() {
-    let facts: serde_json::Value =
-        serde_json::from_str(&printed(&hostfacts(&["-o", "json"]))).unwrap();
-    let kernel = facts["kernel"].as_str().unwrap();
-
+    let kernel = kernel();
     let output = hostfacts(&["-q", ".kernel"]);
     assert!(output.status.success());
     assert_eq!(printed(&output), format!("{kernel}\n"));
-    // As JSON it's quoted, unless it's asked for as it is.
-    assert_eq!(
-        printed(&hostfacts(&["-o", "json", "--query", ".kernel"])),
-        format!("\"{kernel}\"\n")
-    );
-    assert_eq!(
-        printed(&hostfacts(&["-o", "json", "-r", "-q", ".kernel"])),
-        format!("{kernel}\n")
-    );
 
-    // More than one thing, and something worked out from the facts.
+    // More than one thing, in the other format, with text as it is. Giving
+    // `-r` twice is no more than giving it once.
     let several = printed(&hostfacts(&[
+        "--query",
+        ".kernel, (.processors.count > 0)",
         "-o",
         "json",
-        "-q",
-        ".kernel, (.processors.count > 0)",
+        "-r",
+        "-r",
     ]));
-    assert_eq!(several, format!("\"{kernel}\"\ntrue\n"));
+    assert_eq!(several, format!("{kernel}\ntrue\n"));
+}
+
+#[test]
+fn a_filter_with_no_end_stops_when_its_reader_does() {
+    // A pipe whose reading end is closed before the program starts, as
+    // `head` closes its own once it has what it wants.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
+        .args(["-q", "repeat(.kernel)"])
+        .stdout(writer)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(141));
+}
+
+#[test]
+fn a_filter_cannot_read_the_environment_it_runs_in() {
+    for filter in ["env", "env.HOME", "$ENV.HOME"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
+            .args(["-q", filter])
+            .env("HOSTFACTS_TEST_SECRET", "not-to-be-printed")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{filter}");
+        assert!(output.stdout.is_empty(), "{filter}");
+        let complaint = String::from_utf8_lossy(&output.stderr);
+        assert!(!complaint.contains("not-to-be-printed"), "{complaint}");
+    }
+}
+
+#[test]
+fn what_a_filter_says_while_it_runs_is_heard() {
+    let output = hostfacts(&["-q", ".kernel | debug | length"]);
+    assert!(output.status.success());
+    // The kernel's name goes to whoever's watching, and its length is printed.
+    let heard = String::from_utf8_lossy(&output.stderr);
+    assert!(heard.contains(&kernel()), "{heard}");
+    assert_eq!(printed(&output), format!("{}\n", kernel().len()));
 }
 
 #[test]

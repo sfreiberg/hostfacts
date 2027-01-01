@@ -17,7 +17,9 @@ clap = { version = "4.6.10", features = ["derive"] }
 hostfacts.workspace = true
 jaq-core = "3.2.0"
 jaq-json = "2.0.4"
+# Every part of it, as its list of what a filter can call is only there whole.
 jaq-std = "3.0.5"
+log = "0.4.35"
 serde = "1.0.230"
 # Only what writes YAML. Reading it is for the tests.
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["serialize"] }

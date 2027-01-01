@@ -57,6 +57,16 @@ is what a shell script wants:
 major=$(hostfacts -r -q .os.release.major)
 ```
 
+With `-r`, what's printed is lines for a shell, with no `---` between them, so
+it isn't YAML to read back.
+
+A filter works as it does in jq, with these differences:
+
+- It can't read the environment, so there's no `env` or `$ENV`, and it has
+  nothing but the facts to read, so no `input`.
+- Dividing by nothing gives the largest number there is, where jq refuses.
+- A whole number past 64 bits is rounded to the nearest one a float can hold.
+
 `hostfacts version` prints the version, the commit it was built from, the Rust
 compiler that built it, and when. It takes `-o` too.
 

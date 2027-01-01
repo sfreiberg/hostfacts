@@ -13,43 +13,49 @@ pub(crate) enum Format {
     Json,
 }
 
-/// Writes the facts in a format, all at once, ending with a new line.
+/// Writes something in a format, all at once, ending with a new line.
 pub(crate) fn write(
-    facts: &impl Serialize,
+    printed: &impl Serialize,
     format: Format,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    let text = match format {
-        // It ends what it writes with a new line.
-        Format::Yaml => serde_saphyr::to_string(facts).map_err(io::Error::other)?,
-        Format::Json => serde_json::to_string_pretty(facts)? + "\n",
-    };
-    output.write_all(text.as_bytes())?;
+    output.write_all(rendered(printed, format)?.as_bytes())?;
     output.flush()
 }
 
-/// Writes what a filter picked out, each thing after the last as `jq` does.
+/// Writes one of the things a filter picked out, after those before it as
+/// `jq` does. `place` is how many came before.
+///
 /// In YAML, a line of dashes comes between them, which is how YAML tells one
-/// from the next. With `raw`, text is written as it is, for a shell to take,
-/// and not as the format would write it.
-pub(crate) fn write_each(
-    results: &[Value],
+/// from the next. With `raw`, text is written as it is and there are no
+/// dashes: what's written is lines for a shell to take, not YAML to read back.
+///
+/// Nothing is pushed on to whatever is reading, as the next may follow at
+/// once. Whoever writes the last does that.
+pub(crate) fn write_picked(
+    picked: &Value,
+    place: usize,
     format: Format,
     raw: bool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    for (place, result) in results.iter().enumerate() {
-        match result {
-            Value::String(text) if raw => writeln!(output, "{text}")?,
-            result => {
-                if format == Format::Yaml && place > 0 {
-                    writeln!(output, "---")?;
-                }
-                write(result, format, output)?;
-            }
+    let text = match picked {
+        Value::String(text) if raw => format!("{text}\n"),
+        picked if format == Format::Yaml && !raw && place > 0 => {
+            format!("---\n{}", rendered(picked, format)?)
         }
+        picked => rendered(picked, format)?,
+    };
+    output.write_all(text.as_bytes())
+}
+
+/// Something as a format writes it, ending with a new line.
+fn rendered(printed: &impl Serialize, format: Format) -> io::Result<String> {
+    match format {
+        // It ends what it writes with a new line.
+        Format::Yaml => serde_saphyr::to_string(printed).map_err(io::Error::other),
+        Format::Json => Ok(serde_json::to_string_pretty(printed)? + "\n"),
     }
-    output.flush()
 }
 
 #[cfg(test)]
@@ -172,38 +178,87 @@ mod tests {
         assert_eq!(written(&facts, Format::Yaml), "kernel: Linux\n");
     }
 
-    fn each(results: &[Value], format: Format, raw: bool) -> String {
+    /// What's written for everything a filter picked out.
+    fn each(picked: &[Value], format: Format, raw: bool) -> String {
         let mut output = Vec::new();
-        write_each(results, format, raw, &mut output).unwrap();
+        for (place, picked) in picked.iter().enumerate() {
+            write_picked(picked, place, format, raw, &mut output).unwrap();
+        }
         String::from_utf8(output).unwrap()
     }
 
     #[test]
     fn each_thing_picked_out_is_written_after_the_last() {
-        let results = [json!("Linux"), json!(4), json!({ "full": "24.04" })];
+        let picked = [json!("Linux"), json!(4), json!({ "full": "24.04" })];
         assert_eq!(
-            each(&results, Format::Yaml, false),
+            each(&picked, Format::Yaml, false),
             "Linux\n---\n4\n---\nfull: \"24.04\"\n"
         );
         assert_eq!(
-            each(&results, Format::Json, false),
+            each(&picked, Format::Json, false),
             "\"Linux\"\n4\n{\n  \"full\": \"24.04\"\n}\n"
         );
         // One thing has nothing to be told from, and nothing is nothing.
-        assert_eq!(each(&results[..1], Format::Yaml, false), "Linux\n");
+        assert_eq!(each(&picked[..1], Format::Yaml, false), "Linux\n");
         assert_eq!(each(&[], Format::Yaml, false), "");
     }
 
     #[test]
+    fn what_is_picked_out_as_yaml_can_be_read_back_as_yaml() {
+        let picked = [json!("24"), json!({ "full": "24.04" }), json!("Linux")];
+        let written = each(&picked, Format::Yaml, false);
+        let read: Vec<Value> = written.split("---\n").map(read_yaml).collect();
+        assert_eq!(read, picked);
+    }
+
+    #[test]
     fn text_is_written_as_it_is_when_asked() {
-        let results = [json!("24"), json!(24), json!(["24"])];
-        // Only text that was picked out by itself. The rest is as the format has it.
+        let picked = [json!("24"), json!(24), json!(["24"])];
+        // Only text that was picked out by itself. The rest is as the format
+        // has it.
         assert_eq!(
-            each(&results, Format::Json, true),
+            each(&picked, Format::Json, true),
             "24\n24\n[\n  \"24\"\n]\n"
         );
-        assert_eq!(each(&results[..1], Format::Yaml, true), "24\n");
-        assert_eq!(each(&results[..1], Format::Yaml, false), "\"24\"\n");
+        assert_eq!(each(&picked[..1], Format::Yaml, true), "24\n");
+        assert_eq!(each(&picked[..1], Format::Yaml, false), "\"24\"\n");
+    }
+
+    #[test]
+    fn lines_for_a_shell_have_no_dashes_between_them_whatever_they_are() {
+        let either_order = [
+            [json!("Linux"), json!({ "major": "24" })],
+            [json!({ "major": "24" }), json!("Linux")],
+        ];
+        for picked in either_order {
+            let written = each(&picked, Format::Yaml, true);
+            assert!(!written.contains("---"), "{written}");
+            assert_eq!(written.lines().count(), 2, "{written}");
+        }
+    }
+
+    #[test]
+    fn one_thing_picked_out_is_one_write_and_is_not_pushed_on() {
+        /// Counts how many times it's written to and pushed on.
+        #[derive(Default)]
+        struct Counted {
+            writes: usize,
+            flushes: usize,
+        }
+        impl Write for Counted {
+            fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                Ok(piece.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+        let mut output = Counted::default();
+        write_picked(&json!({ "a": [1, 2] }), 1, Format::Yaml, false, &mut output).unwrap();
+        write_picked(&json!("text"), 2, Format::Json, true, &mut output).unwrap();
+        assert_eq!((output.writes, output.flushes), (2, 0));
     }
 
     #[test]

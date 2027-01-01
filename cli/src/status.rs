@@ -7,7 +7,8 @@ use std::process::ExitCode;
 pub(crate) enum Status {
     Complete,
     NothingGathered,
-    /// clap exits with this itself. It's here to be listed with the others.
+    /// What clap exits with for arguments it can't make sense of, and what a
+    /// filter that can't be read is refused with.
     BadArguments,
     SomeFactsMissing,
     NotWritten,

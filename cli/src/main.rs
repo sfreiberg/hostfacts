@@ -5,7 +5,7 @@ mod query;
 mod status;
 mod version;
 
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, BufWriter, ErrorKind, Write};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -13,6 +13,7 @@ use hostfacts::Facts;
 use serde::Serialize;
 
 use crate::output::Format;
+use crate::query::Filter;
 use crate::status::Status;
 use crate::version::BuildInfo;
 
@@ -38,13 +39,13 @@ struct Arguments {
         overrides_with = "output"
     )]
     output: Format,
-    /// Print text a filter picks out as it is, without quotes, for a shell to
-    /// take
-    #[arg(short, long, requires = "query")]
-    raw_output: bool,
     /// A filter in jq's language that picks facts out, such as `.os.name`
     #[arg(short, long, value_name = "FILTER")]
     query: Option<String>,
+    /// Print text a filter picks out as it is, without quotes, a line each,
+    /// for a shell to take
+    #[arg(short, long, requires = "query", overrides_with = "raw_output")]
+    raw_output: bool,
     /// What to print, which is the facts unless something else is asked for.
     #[command(subcommand)]
     command: Option<Command>,
@@ -58,82 +59,52 @@ enum Command {
     Version,
 }
 
-/// What to print of the facts, and how.
-#[derive(Debug, Clone, Copy)]
-struct Printing<'a> {
-    filter: Option<&'a str>,
-    format: Format,
-    raw: bool,
-}
-
-impl Arguments {
-    fn printing(&self) -> Printing<'_> {
-        Printing {
-            filter: self.query.as_deref(),
-            format: self.output,
-            raw: self.raw_output,
-        }
-    }
-}
-
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let status = match arguments.command {
-        Some(Command::Version) => print_to_the_terminal(&BuildInfo::current(), arguments.output),
-        // Nothing is held while the facts are gathered, so anything else
-        // that has something to say can say it.
-        None => match hostfacts::gather() {
-            Ok(facts) => report(
-                &facts,
-                arguments.printing(),
-                &mut io::stdout().lock(),
-                &mut io::stderr().lock(),
-            ),
-            Err(error) => {
-                complain(&mut io::stderr().lock(), &error.to_string());
-                Status::NothingGathered
-            }
-        },
-    };
-    status.into()
+    query::hear_filters();
+    // Neither is held while the facts are gathered, so anything else that has
+    // something to say can say it.
+    let (output, complaints) = (&mut io::stdout(), &mut io::stderr());
+    run(&arguments, hostfacts::gather, output, complaints).into()
 }
 
-fn print_to_the_terminal(printed: &impl Serialize, format: Format) -> Status {
-    print(
-        printed,
-        format,
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
-    )
-}
-
-/// Prints the facts to `output`, or what a filter picks out of them, says what
-/// went wrong to `complaints`, and gives the status to exit with.
-fn report(
-    facts: &Facts,
-    printing: Printing<'_>,
+/// Does what the arguments ask, printing to `output` and saying what went
+/// wrong to `complaints`, and gives the status to exit with. `gather` is how
+/// the facts are come by.
+fn run(
+    arguments: &Arguments,
+    gather: impl FnOnce() -> Result<Facts, hostfacts::Error>,
     output: &mut impl Write,
     complaints: &mut impl Write,
 ) -> Status {
+    if arguments.command == Some(Command::Version) {
+        return print(&BuildInfo::current(), arguments.output, output, complaints);
+    }
+    // A filter that can't be read is refused before anything is gathered, as
+    // any other argument would be.
+    let filter = match arguments.query.as_deref().map(Filter::compile).transpose() {
+        Ok(filter) => filter,
+        Err(unreadable) => {
+            complain(complaints, &unreadable.to_string());
+            return unreadable.status();
+        }
+    };
+    let facts = match gather() {
+        Ok(facts) => facts,
+        Err(error) => {
+            complain(complaints, &error.to_string());
+            return Status::NothingGathered;
+        }
+    };
     // The facts that could be gathered are still printed.
     for error in &facts.errors {
         complain(complaints, &error.to_string());
     }
-    let written = match printing.filter {
-        None => output::write(facts, printing.format, output),
-        Some(filter) => match query::run(filter, facts) {
-            Ok(picked) => output::write_each(&picked, printing.format, printing.raw, output),
-            Err(query::Error::Unreadable(why)) => {
-                complain(complaints, &format!("the filter can't be read: {why}"));
-                return Status::BadArguments;
-            }
-            Err(query::Error::Failed(why)) => {
-                complain(complaints, &format!("the filter failed: {why}"));
-                return Status::FilterFailed;
-            }
-        },
+    let printed = match &filter {
+        None => print(&facts, arguments.output, output, complaints),
+        Some(filter) => print_picked(filter, &facts, arguments, output, complaints),
     };
-    match status_of(written, complaints) {
+    match printed {
         Status::Complete if !facts.errors.is_empty() => Status::SomeFactsMissing,
         status => status,
     }
@@ -147,6 +118,54 @@ fn print(
     complaints: &mut impl Write,
 ) -> Status {
     status_of(output::write(printed, format, output), complaints)
+}
+
+/// Prints what a filter picks out of the facts, each thing as it's picked, so
+/// that a reader who has enough can stop a filter that has no end. What's
+/// picked out before a failure stays printed, as with `jq`.
+fn print_picked(
+    filter: &Filter,
+    facts: &Facts,
+    arguments: &Arguments,
+    output: &mut impl Write,
+    complaints: &mut impl Write,
+) -> Status {
+    let picked = match filter.run(facts) {
+        Ok(picked) => picked,
+        Err(error) => {
+            complain(complaints, &error.to_string());
+            return error.status();
+        }
+    };
+    // What's picked out is gathered up and sent on when there's enough of it,
+    // and not in a piece for each.
+    let mut output = BufWriter::new(output);
+    for (place, picked) in picked.enumerate() {
+        let written = picked.map(|picked| {
+            output::write_picked(
+                &picked,
+                place,
+                arguments.output,
+                arguments.raw_output,
+                &mut output,
+            )
+        });
+        match written {
+            Ok(Ok(())) => {}
+            Ok(Err(unwritten)) => return status_of(Err(unwritten), complaints),
+            Err(failed) => {
+                // What came before the failure is sent on before it's said.
+                let sent = status_of(output.flush(), complaints);
+                complain(complaints, &failed.to_string());
+                return if sent == Status::Complete {
+                    failed.status()
+                } else {
+                    sent
+                };
+            }
+        }
+    }
+    status_of(output.flush(), complaints)
 }
 
 /// The status for how writing something out went.
@@ -188,32 +207,33 @@ mod tests {
         }
     }
 
+    /// This host's facts, all gathered.
     fn facts() -> Facts {
         let mut facts = hostfacts::gather_with(Fqdn::Skip).unwrap();
         facts.errors.clear();
         facts
     }
 
-    /// Every fact, in a format.
-    fn everything(format: Format) -> Printing<'static> {
-        Printing {
-            filter: None,
-            format,
-            raw: false,
-        }
-    }
-
-    /// What a filter picks out, as YAML.
-    fn picking(filter: &str, raw: bool) -> Printing<'_> {
-        Printing {
-            filter: Some(filter),
-            format: Format::Yaml,
-            raw,
-        }
+    /// This host's facts, with one thing that couldn't be gathered.
+    fn facts_in_part() -> Facts {
+        let mut facts = facts();
+        facts
+            .errors
+            .push(Error::Interfaces("not today".to_string()));
+        facts
     }
 
     fn text(written: Vec<u8>) -> String {
         String::from_utf8(written).unwrap()
+    }
+
+    /// How the command goes with these arguments and these facts: its status,
+    /// what it prints and what it complains of.
+    fn ran(arguments: &[&str], facts: Facts) -> (Status, String, String) {
+        let arguments = Arguments::parse_from([&["hostfacts"], arguments].concat());
+        let (mut output, mut complaints) = (Vec::new(), Vec::new());
+        let status = run(&arguments, || Ok(facts), &mut output, &mut complaints);
+        (status, text(output), text(complaints))
     }
 
     #[test]
@@ -233,17 +253,29 @@ mod tests {
     }
 
     #[test]
-    fn the_format_asked_for_last_is_the_one_printed() {
+    fn an_option_given_again_counts_the_last_time() {
         // As when one is set in an alias and another is typed after it.
-        let format = |arguments: &[&str]| Arguments::parse_from(arguments).output;
+        let parsed = |arguments: &[&str]| {
+            let arguments = Arguments::parse_from(arguments);
+            (arguments.output, arguments.raw_output)
+        };
         assert_eq!(
-            format(&["hostfacts", "-o", "json", "-o", "yaml"]),
+            parsed(&["hostfacts", "-o", "json", "-o", "yaml"]).0,
             Format::Yaml
         );
         assert_eq!(
-            format(&["hostfacts", "-o", "yaml", "--output", "json"]),
+            parsed(&["hostfacts", "-o", "yaml", "--output", "json"]).0,
             Format::Json
         );
+        assert!(parsed(&["hostfacts", "-q", ".", "-r", "-r"]).1);
+    }
+
+    #[test]
+    fn a_format_it_does_not_have_is_refused() {
+        assert!(Arguments::try_parse_from(["hostfacts", "-o", "toml"]).is_err());
+        assert!(Arguments::try_parse_from(["hostfacts", "-o"]).is_err());
+        // The flags there were before this one.
+        assert!(Arguments::try_parse_from(["hostfacts", "--json"]).is_err());
     }
 
     #[test]
@@ -286,30 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn the_version_is_printed_as_the_facts_are() {
-        let build = BuildInfo::current();
-        let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = print(&build, Format::Json, &mut output, &mut complaints);
-        assert_eq!(status, Status::Complete);
-        let printed: serde_json::Value = serde_json::from_str(&text(output)).unwrap();
-        assert_eq!(printed["version"], build.version);
-        assert_eq!(printed["rustc"].as_str(), build.rustc);
-        assert!(complaints.is_empty());
-
-        let mut gone = Broken(ErrorKind::BrokenPipe);
-        let status = print(&build, Format::Yaml, &mut gone, &mut complaints);
-        assert_eq!(status, Status::ReaderLeft);
-    }
-
-    #[test]
-    fn a_format_it_does_not_have_is_refused() {
-        assert!(Arguments::try_parse_from(["hostfacts", "-o", "toml"]).is_err());
-        assert!(Arguments::try_parse_from(["hostfacts", "-o"]).is_err());
-        // The flags there were before this one.
-        assert!(Arguments::try_parse_from(["hostfacts", "--json"]).is_err());
-    }
-
-    #[test]
     fn a_filter_is_given_with_its_own_option() {
         let parsed = |arguments: &[&str]| {
             let arguments = Arguments::parse_from(arguments);
@@ -337,157 +345,160 @@ mod tests {
     }
 
     #[test]
-    fn what_a_filter_picks_out_is_printed_in_place_of_every_fact() {
-        let facts = facts();
-        let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = report(
-            &facts,
-            picking(".kernel", false),
-            &mut output,
-            &mut complaints,
-        );
-        assert_eq!(status, Status::Complete);
-        assert_eq!(text(output), format!("{}\n", facts.kernel));
-        assert!(complaints.is_empty());
-
-        // Text that YAML would quote is as it is when that's asked for.
-        let count = facts.processors.count;
-        let (mut quoted, mut raw) = (Vec::new(), Vec::new());
-        let filter = ".processors.count | tostring";
-        report(&facts, picking(filter, false), &mut quoted, &mut complaints);
-        report(&facts, picking(filter, true), &mut raw, &mut complaints);
-        assert_eq!(text(quoted), format!("\"{count}\"\n"));
-        assert_eq!(text(raw), format!("{count}\n"));
-    }
-
-    #[test]
-    fn a_filter_that_cannot_be_read_or_fails_prints_nothing_and_says_why() {
-        let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = report(
-            &facts(),
-            picking(".os |", false),
-            &mut output,
-            &mut complaints,
-        );
-        assert_eq!(status, Status::BadArguments);
-        assert!(output.is_empty());
-        let complaint = text(std::mem::take(&mut complaints));
-        assert!(
-            complaint.starts_with("hostfacts: the filter can't be read: "),
-            "{complaint}"
-        );
-
-        let status = report(
-            &facts(),
-            picking(".kernel | keys", false),
-            &mut output,
-            &mut complaints,
-        );
-        assert_eq!(status, Status::FilterFailed);
-        assert!(output.is_empty());
-        let complaint = text(complaints);
-        assert!(
-            complaint.starts_with("hostfacts: the filter failed: "),
-            "{complaint}"
-        );
-    }
-
-    #[test]
-    fn facts_that_could_not_be_gathered_are_said_when_filtering_too() {
-        let mut facts = facts();
-        facts
-            .errors
-            .push(Error::Interfaces("not today".to_string()));
-        let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = report(
-            &facts,
-            picking(".kernel", false),
-            &mut output,
-            &mut complaints,
-        );
-        assert_eq!(status, Status::SomeFactsMissing);
-        assert!(!output.is_empty() && !complaints.is_empty());
-    }
-
-    #[test]
     fn every_fact_gathered_is_printed_with_nothing_to_complain_of() {
-        let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = report(
-            &facts(),
-            everything(Format::Yaml),
-            &mut output,
-            &mut complaints,
-        );
+        let (status, printed, complaints) = ran(&[], facts());
         assert_eq!(status, Status::Complete);
-        assert!(text(output).starts_with("kernel: "));
-        assert!(complaints.is_empty());
+        assert!(printed.starts_with("kernel: "), "{printed}");
+        assert_eq!(complaints, "");
     }
 
     #[test]
     fn facts_that_could_not_be_gathered_are_said_and_the_rest_are_printed() {
-        let mut facts = facts();
-        facts
-            .errors
-            .push(Error::Interfaces("not today".to_string()));
-        let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = report(
-            &facts,
-            everything(Format::Json),
-            &mut output,
-            &mut complaints,
-        );
-
+        let (status, printed, complaints) = ran(&["-o", "json"], facts_in_part());
         assert_eq!(status, Status::SomeFactsMissing);
-        assert_eq!(
-            text(complaints),
-            "hostfacts: listing the interfaces: not today\n"
-        );
+        assert_eq!(complaints, "hostfacts: listing the interfaces: not today\n");
         // What's printed is only the facts.
-        let printed: serde_json::Value = serde_json::from_str(&text(output)).unwrap();
+        let printed: serde_json::Value = serde_json::from_str(&printed).unwrap();
         assert!(printed["kernel"].is_string());
+
+        // The same when a filter picks from them.
+        let (status, printed, complaints) = ran(&["-q", ".kernel"], facts_in_part());
+        assert_eq!(status, Status::SomeFactsMissing);
+        assert!(!printed.is_empty() && !complaints.is_empty());
+    }
+
+    #[test]
+    fn no_facts_at_all_is_said_and_nothing_is_printed() {
+        let arguments = Arguments::parse_from(["hostfacts"]);
+        let nothing = || Err(Error::System("not today".to_string()));
+        let (mut output, mut complaints) = (Vec::new(), Vec::new());
+        let status = run(&arguments, nothing, &mut output, &mut complaints);
+        assert_eq!(status, Status::NothingGathered);
+        assert!(output.is_empty());
+        assert_eq!(text(complaints), "hostfacts: gathering facts: not today\n");
+    }
+
+    #[test]
+    fn what_a_filter_picks_out_is_printed_in_place_of_every_fact() {
+        let facts = facts();
+        let kernel = facts.kernel;
+        let count = facts.processors.count;
+
+        let (status, printed, complaints) = ran(&["-q", ".kernel"], facts.clone());
+        assert_eq!(status, Status::Complete);
+        assert_eq!(printed, format!("{kernel}\n"));
+        assert_eq!(complaints, "");
+
+        // Text that YAML would quote is as it is when that's asked for.
+        let filter = ".processors.count | tostring";
+        let quoted = ran(&["-q", filter], facts.clone()).1;
+        let raw = ran(&["-q", filter, "-r"], facts.clone()).1;
+        assert_eq!(quoted, format!("\"{count}\"\n"));
+        assert_eq!(raw, format!("{count}\n"));
+
+        // Many things come one after another.
+        let several = ran(&["-q", ".kernel, .processors.count", "-o", "json"], facts).1;
+        assert_eq!(several, format!("\"{kernel}\"\n{count}\n"));
+    }
+
+    #[test]
+    fn a_filter_that_cannot_be_read_is_refused_before_any_facts_are_gathered() {
+        let arguments = Arguments::parse_from(["hostfacts", "-q", ".os |"]);
+        let (mut output, mut complaints) = (Vec::new(), Vec::new());
+        let never = || -> Result<Facts, Error> { panic!("the facts were gathered") };
+        let status = run(&arguments, never, &mut output, &mut complaints);
+
+        assert_eq!(status, Status::BadArguments);
+        assert!(output.is_empty());
+        let complaint = text(complaints);
+        assert!(
+            complaint.starts_with("hostfacts: the filter can't be read: "),
+            "{complaint}"
+        );
+    }
+
+    #[test]
+    fn a_filter_that_fails_keeps_what_it_printed_and_says_why() {
+        let facts = facts();
+        let kernel = facts.kernel;
+        let (status, printed, complaints) =
+            ran(&["-q", r#".kernel, error("not today"), .os"#], facts);
+        assert_eq!(status, Status::FilterFailed);
+        assert_eq!(printed, format!("{kernel}\n"));
+        assert_eq!(complaints, "hostfacts: the filter failed: not today\n");
+
+        let (status, printed, _) = ran(&["-q", ".kernel | keys"], self::facts());
+        assert_eq!(status, Status::FilterFailed);
+        assert_eq!(printed, "");
+    }
+
+    #[test]
+    fn a_filter_that_halts_ends_there() {
+        let facts = facts();
+        let kernel = facts.kernel;
+        let (status, printed, complaints) = ran(&["-q", ".kernel, halt, .os"], facts);
+        assert_eq!(status, Status::Complete);
+        assert_eq!(printed, format!("{kernel}\n"));
+        assert_eq!(complaints, "");
+    }
+
+    #[test]
+    fn a_filter_with_no_end_stops_when_its_reader_has_gone() {
+        let arguments = Arguments::parse_from(["hostfacts", "-q", "repeat(.kernel)"]);
+        let mut complaints = Vec::new();
+        let mut gone = Broken(ErrorKind::BrokenPipe);
+        let status = run(&arguments, || Ok(facts()), &mut gone, &mut complaints);
+        assert_eq!(status, Status::ReaderLeft);
+        assert!(complaints.is_empty());
+    }
+
+    #[test]
+    fn the_version_is_printed_as_the_facts_are() {
+        let build = BuildInfo::current();
+        let arguments = Arguments::parse_from(["hostfacts", "version", "-o", "json"]);
+        let (mut output, mut complaints) = (Vec::new(), Vec::new());
+        let never = || -> Result<Facts, Error> { panic!("the facts were gathered") };
+        let status = run(&arguments, never, &mut output, &mut complaints);
+
+        assert_eq!(status, Status::Complete);
+        let printed: serde_json::Value = serde_json::from_str(&text(output)).unwrap();
+        assert_eq!(printed["version"], build.version);
+        assert_eq!(printed["rustc"].as_str(), build.rustc);
+        assert!(complaints.is_empty());
     }
 
     #[test]
     fn a_reader_that_has_gone_is_not_complained_of_but_is_not_success() {
+        let arguments = Arguments::parse_from(["hostfacts"]);
         let mut complaints = Vec::new();
         let mut gone = Broken(ErrorKind::BrokenPipe);
-        let status = report(
-            &facts(),
-            everything(Format::Yaml),
-            &mut gone,
-            &mut complaints,
-        );
+        let status = run(&arguments, || Ok(facts()), &mut gone, &mut complaints);
         assert_eq!(status, Status::ReaderLeft);
         assert!(complaints.is_empty());
     }
 
     #[test]
     fn facts_that_cannot_be_written_are_not_facts_that_could_not_be_gathered() {
-        let mut complaints = Vec::new();
-        let mut full = Broken(ErrorKind::StorageFull);
-        let status = report(
-            &facts(),
-            everything(Format::Yaml),
-            &mut full,
-            &mut complaints,
-        );
-        assert_eq!(status, Status::NotWritten);
-        let complaint = text(complaints);
-        assert!(
-            complaint.starts_with("hostfacts: writing it out: "),
-            "{complaint}"
-        );
+        for arguments in [&["hostfacts"][..], &["hostfacts", "-q", ".kernel"]] {
+            let arguments = Arguments::parse_from(arguments);
+            let mut complaints = Vec::new();
+            let mut full = Broken(ErrorKind::StorageFull);
+            let status = run(&arguments, || Ok(facts()), &mut full, &mut complaints);
+            assert_eq!(status, Status::NotWritten);
+            let complaint = text(complaints);
+            assert!(
+                complaint.starts_with("hostfacts: writing it out: "),
+                "{complaint}"
+            );
+        }
     }
 
     #[test]
     fn a_complaint_nobody_can_hear_does_not_stop_the_facts() {
-        let mut facts = facts();
-        facts
-            .errors
-            .push(Error::Interfaces("not today".to_string()));
+        let arguments = Arguments::parse_from(["hostfacts"]);
         let mut output = Vec::new();
         let mut deaf = Broken(ErrorKind::BrokenPipe);
-        let status = report(&facts, everything(Format::Yaml), &mut output, &mut deaf);
+        let status = run(&arguments, || Ok(facts_in_part()), &mut output, &mut deaf);
         assert_eq!(status, Status::SomeFactsMissing);
         assert!(!output.is_empty());
     }
