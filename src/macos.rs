@@ -16,6 +16,7 @@ use crate::os::{MacVersion, Macosx, Os};
 use crate::route_socket::Layout;
 use crate::sysctl::text;
 use crate::sysctl_number::number;
+use crate::unix::GENERIC;
 use crate::unix::Topology;
 use crate::virtualization::PHYSICAL;
 use crate::{Dmi, Processors, Space};
@@ -138,9 +139,6 @@ fn printed_within(mut program: Command, limit: Duration) -> Option<String> {
     Some(printed)
 }
 
-/// A virtual machine whose kind nothing says, as FreeBSD's kernel calls one.
-const GENERIC: &str = "generic";
-
 /// The kind of machine this is. The kernel says whether it's a virtual one,
 /// and the model says if it's VMware's or Parallels'.
 pub(crate) fn virtualization(_dmi: &Dmi) -> String {
@@ -259,9 +257,12 @@ mod tests {
 
     #[test]
     fn this_macs_kind_agrees_with_its_kernel() {
-        let guest = number(c"kern.hv_vmm_present") == Some(1);
+        // An old kernel doesn't say, and then there's nothing to agree with.
+        let Some(present) = number(c"kern.hv_vmm_present") else {
+            return;
+        };
         let kind = virtualization(&Dmi::default());
-        assert_eq!(kind != PHYSICAL, guest, "{kind}");
+        assert_eq!(kind != PHYSICAL, present != 0, "{kind}");
     }
 
     #[test]

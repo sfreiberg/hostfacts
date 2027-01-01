@@ -104,7 +104,8 @@ impl std::error::Error for Error {}
 /// - `services` lists what's installed, which facter has no fact for.
 /// - `virtual` is told from what the kernel shows, and `virt-what`, `lspci`
 ///   and `vmware` aren't run, so it has none of the kinds only they tell. A
-///   virtual Mac that isn't VMware's or Parallels' by its model is `generic`.
+///   virtual machine that nothing names is `generic`, or `qemu` if QEMU made
+///   it, where facter has `physical`.
 /// - In `mountpoints`, a filesystem on Linux that doesn't say how full it is
 ///   within a second is given as holding nothing, and isn't waited for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -416,11 +417,11 @@ mod tests {
         assert!(facts["dmi"]["product"].is_object());
         assert!(facts["is_virtual"].is_boolean());
         assert!(facts["virtual"].is_string(), "{facts}");
-        assert_eq!(
-            facts["is_virtual"] == true,
-            facts["virtual"] != "physical",
-            "{facts}"
-        );
+        // A physical machine is never virtual. One that keeps others on it
+        // isn't either, so it doesn't go the other way.
+        if facts["virtual"] == "physical" {
+            assert_eq!(facts["is_virtual"], false);
+        }
     }
 
     #[test]

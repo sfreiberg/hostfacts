@@ -78,7 +78,12 @@ fn the_primary_interface_is_as_ifconfig_describes_it() {
 #[test]
 fn a_mac_is_virtual_when_its_kernel_says_so() {
     let facts = facts();
-    let guest = sysctl("kern.hv_vmm_present") == 1;
+    // An old kernel doesn't say, and then there's nothing to compare with.
+    let (said, present) = ran("sysctl", &["-n", "kern.hv_vmm_present"]);
+    if !said {
+        return;
+    }
+    let guest = present != "0";
     assert_eq!(facts.is_virtual, guest, "{}", facts.virtualization);
     assert_eq!(facts.virtualization == "physical", !guest);
 }

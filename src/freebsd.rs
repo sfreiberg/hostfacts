@@ -12,6 +12,7 @@ use crate::os::Os;
 use crate::route_socket::Layout;
 use crate::sysctl::text;
 use crate::sysctl_number::number;
+use crate::unix::GENERIC;
 use crate::unix::Topology;
 use crate::virtualization::PHYSICAL;
 use crate::{Dmi, Processors};
@@ -73,24 +74,24 @@ pub(crate) fn processors(system: &System) -> Processors {
 /// jail, and what it's a guest of.
 pub(crate) fn virtualization(_dmi: &Dmi) -> String {
     let jailed = number(c"security.jail.jailed").is_some_and(|jailed| jailed != 0);
-    let guest = text(c"kern.vm_guest");
-    // Xen's first domain has the device its others are run through.
-    let runs_xen = std::path::Path::new("/dev/xen/evtchn").exists();
-    kind(jailed, guest.as_deref(), runs_xen)
+    kind(jailed, text(c"kern.vm_guest").as_deref())
 }
 
 /// The kind of machine the kernel describes, named as facter names it. A kind
 /// facter has no other name for keeps the kernel's, such as `bhyve`.
-fn kind(jailed: bool, guest: Option<&str>, runs_xen: bool) -> String {
+///
+/// Xen's first domain isn't told from its others, as the kernel calls them
+/// the same.
+fn kind(jailed: bool, guest: Option<&str>) -> String {
     if jailed {
         return "jail".to_string();
     }
     let named = match guest {
+        None | Some("none") => PHYSICAL,
         Some("hv") => "hyperv",
         Some("vbox") => "virtualbox",
         Some("xen") => "xenu",
-        None | Some("none") if runs_xen => "xen0",
-        None | Some("none") => PHYSICAL,
+        Some("generic") => GENERIC,
         Some(other) => other,
     };
     named.to_string()
@@ -122,19 +123,18 @@ mod tests {
 
     #[test]
     fn the_kind_of_machine_is_named_as_facter_names_it() {
-        assert_eq!(kind(false, Some("none"), false), PHYSICAL);
-        assert_eq!(kind(false, None, false), PHYSICAL);
-        assert_eq!(kind(false, Some("hv"), false), "hyperv");
-        assert_eq!(kind(false, Some("vbox"), false), "virtualbox");
-        assert_eq!(kind(false, Some("xen"), true), "xenu");
-        assert_eq!(kind(false, Some("none"), true), "xen0");
+        assert_eq!(kind(false, Some("none")), PHYSICAL);
+        assert_eq!(kind(false, None), PHYSICAL);
+        assert_eq!(kind(false, Some("hv")), "hyperv");
+        assert_eq!(kind(false, Some("vbox")), "virtualbox");
+        assert_eq!(kind(false, Some("xen")), "xenu");
+        assert_eq!(kind(false, Some("generic")), GENERIC);
         // The kernel's own name, where facter has no other.
-        assert_eq!(kind(false, Some("kvm"), false), "kvm");
-        assert_eq!(kind(false, Some("bhyve"), false), "bhyve");
-        assert_eq!(kind(false, Some("generic"), false), "generic");
+        assert_eq!(kind(false, Some("kvm")), "kvm");
+        assert_eq!(kind(false, Some("bhyve")), "bhyve");
         // A jail is a jail, whatever the machine it's on.
-        assert_eq!(kind(true, Some("kvm"), false), "jail");
-        assert_eq!(kind(true, Some("none"), false), "jail");
+        assert_eq!(kind(true, Some("kvm")), "jail");
+        assert_eq!(kind(true, Some("none")), "jail");
     }
 
     #[test]

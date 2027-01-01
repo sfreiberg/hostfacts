@@ -11,6 +11,7 @@ use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
 use crate::sysctl;
+use crate::unix::GENERIC;
 use crate::unix::{Topology, unsigned};
 use crate::virtualization::PHYSICAL;
 use crate::{Dmi, Processors};
@@ -91,6 +92,9 @@ pub(crate) fn virtualization(_dmi: &Dmi) -> String {
 
 /// What the kernel calls a hypervisor, named as facter names it. facter
 /// doesn't run on NetBSD, so these are its names from other systems.
+///
+/// Xen's first domain isn't told from its others, as the kernel calls them
+/// the same.
 fn kind(hypervisor: Option<&str>) -> &'static str {
     match hypervisor {
         None | Some("none") => PHYSICAL,
@@ -102,7 +106,7 @@ fn kind(hypervisor: Option<&str>) -> &'static str {
         Some("XenHVM" | "XenPVHVM") => "xenhvm",
         Some("NVMM") => "nvmm",
         // One the kernel can't put a name to, or that's new since this was.
-        Some(_) => "generic",
+        Some(_) => GENERIC,
     }
 }
 
@@ -142,8 +146,8 @@ mod tests {
         assert_eq!(kind(Some("XenPV")), "xenu");
         assert_eq!(kind(Some("XenPVHVM")), "xenhvm");
         assert_eq!(kind(Some("NVMM")), "nvmm");
-        assert_eq!(kind(Some("generic")), "generic");
-        assert_eq!(kind(Some("GenPVH")), "generic");
+        assert_eq!(kind(Some("generic")), GENERIC);
+        assert_eq!(kind(Some("GenPVH")), GENERIC);
     }
 
     #[test]

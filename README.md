@@ -148,14 +148,33 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   files on Linux, a `sysctl` on a Mac, FreeBSD and NetBSD, and the maker and
   model on Windows. facter also runs `virt-what`, `vmware` and `lspci` where
   they're installed, which aren't run here. The devices `lspci` would list are
-  read from `/sys` in their place, and the few kinds only `virt-what` tells,
-  such as `zlinux`, are never reported.
+  read from `/sys` in their place, but for Google's, whose machines are known
+  by their firmware first. The few kinds only `virt-what` tells, such as
+  `zlinux`, are never reported.
 - A virtual machine whose kind nothing says is `generic`, which is FreeBSD's
-  word for one. That's what a virtual Mac on Apple's own hypervisor is, where
-  facter has `physical` and `is_virtual: false`. A Mac on VMware or Parallels
-  is known by its model. facter also tells VirtualBox by its firmware and
-  older versions of Parallels by their network card, which aren't read, so
-  those are `generic` too.
+  word for one, where facter without `virt-what` has `physical`. On Linux
+  that's one whose processor says a hypervisor provides it. On a Mac it's one
+  the kernel says is a guest, such as any on Apple's own hypervisor. A Mac on
+  VMware or Parallels is known by its model. facter also tells VirtualBox by
+  its firmware and older versions of Parallels by their network card, which
+  aren't read, so those are `generic` too.
+- A machine QEMU made is `kvm` if it has a virtio device and `qemu` if it
+  hasn't, on Linux and on Windows. A `QEMU Virtual Machine`, which is what
+  QEMU calls one on Arm without KVM, is `qemu` and not `hyperv`. On Windows,
+  Parallels is told by its model. Windows doesn't say when it's a guest of a
+  kind that isn't known by its maker or model, so that's still `physical`
+  there, as in facter.
+- A container is also known by what systemd and Podman note of it under
+  `/run`, so it's told for one whoever asks. facter reads only what the first
+  process is told, which takes root. A container in a Kubernetes pod shows
+  nothing of itself and is taken for its host, as in facter.
+- Xen's first domain, `xen0`, is the one Xen lets control the others. facter
+  takes any domain with the device they're run through for it. On FreeBSD and
+  NetBSD the kernel calls every domain the same, so the first is `xenu` too.
+- One of Amazon's machines that's a whole machine to itself, such as
+  `c5.metal`, is `physical`. facter has every one of Amazon's as `kvm`.
+- LXC is told by a control group under `/lxc/`. facter's rule for it never
+  matches what the kernel writes.
 - On FreeBSD, VirtualBox is `virtualbox` as it is elsewhere, where facter has
   the kernel's `vbox`. NetBSD's kinds are given facter's names from other
   systems, as facter doesn't run there.
