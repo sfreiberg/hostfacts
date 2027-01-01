@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 use clap::ValueEnum;
 use serde::Serialize;
+use serde_json::Value;
 
 /// How the facts are written. Each is named on the command line as it is here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -27,10 +28,34 @@ pub(crate) fn write(
     output.flush()
 }
 
+/// Writes what a filter picked out, each thing after the last as `jq` does.
+/// In YAML, a line of dashes comes between them, which is how YAML tells one
+/// from the next. With `raw`, text is written as it is, for a shell to take,
+/// and not as the format would write it.
+pub(crate) fn write_each(
+    results: &[Value],
+    format: Format,
+    raw: bool,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    for (place, result) in results.iter().enumerate() {
+        match result {
+            Value::String(text) if raw => writeln!(output, "{text}")?,
+            result => {
+                if format == Format::Yaml && place > 0 {
+                    writeln!(output, "---")?;
+                }
+                write(result, format, output)?;
+            }
+        }
+    }
+    output.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use hostfacts::{Fqdn, Interface, Release};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
 
@@ -145,6 +170,40 @@ mod tests {
         }
         let facts = json!({ "kernel": "Linux" });
         assert_eq!(written(&facts, Format::Yaml), "kernel: Linux\n");
+    }
+
+    fn each(results: &[Value], format: Format, raw: bool) -> String {
+        let mut output = Vec::new();
+        write_each(results, format, raw, &mut output).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn each_thing_picked_out_is_written_after_the_last() {
+        let results = [json!("Linux"), json!(4), json!({ "full": "24.04" })];
+        assert_eq!(
+            each(&results, Format::Yaml, false),
+            "Linux\n---\n4\n---\nfull: \"24.04\"\n"
+        );
+        assert_eq!(
+            each(&results, Format::Json, false),
+            "\"Linux\"\n4\n{\n  \"full\": \"24.04\"\n}\n"
+        );
+        // One thing has nothing to be told from, and nothing is nothing.
+        assert_eq!(each(&results[..1], Format::Yaml, false), "Linux\n");
+        assert_eq!(each(&[], Format::Yaml, false), "");
+    }
+
+    #[test]
+    fn text_is_written_as_it_is_when_asked() {
+        let results = [json!("24"), json!(24), json!(["24"])];
+        // Only text that was picked out by itself. The rest is as the format has it.
+        assert_eq!(
+            each(&results, Format::Json, true),
+            "24\n24\n[\n  \"24\"\n]\n"
+        );
+        assert_eq!(each(&results[..1], Format::Yaml, true), "24\n");
+        assert_eq!(each(&results[..1], Format::Yaml, false), "\"24\"\n");
     }
 
     #[test]

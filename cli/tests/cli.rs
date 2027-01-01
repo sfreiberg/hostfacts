@@ -93,6 +93,52 @@ fn a_reader_that_stops_early_is_no_complaint_but_is_not_success() {
 }
 
 #[test]
+fn a_filter_picks_facts_out() {
+    let facts: serde_json::Value =
+        serde_json::from_str(&printed(&hostfacts(&["-o", "json"]))).unwrap();
+    let kernel = facts["kernel"].as_str().unwrap();
+
+    let output = hostfacts(&[".kernel"]);
+    assert!(output.status.success());
+    assert_eq!(printed(&output), format!("{kernel}\n"));
+    // As JSON it's quoted, unless it's asked for as it is.
+    assert_eq!(
+        printed(&hostfacts(&["-o", "json", ".kernel"])),
+        format!("\"{kernel}\"\n")
+    );
+    assert_eq!(
+        printed(&hostfacts(&["-o", "json", "-r", ".kernel"])),
+        format!("{kernel}\n")
+    );
+
+    // More than one thing, and something worked out from the facts.
+    let several = printed(&hostfacts(&[
+        "-o",
+        "json",
+        ".kernel, (.processors.count > 0)",
+    ]));
+    assert_eq!(several, format!("\"{kernel}\"\ntrue\n"));
+}
+
+#[test]
+fn a_filter_that_makes_no_sense_is_refused_and_one_that_fails_says_so() {
+    let unreadable = hostfacts(&[".os |"]);
+    assert_eq!(unreadable.status.code(), Some(2));
+    assert!(unreadable.stdout.is_empty());
+    let complaint = String::from_utf8_lossy(&unreadable.stderr);
+    assert!(
+        complaint.contains("the filter can't be read"),
+        "{complaint}"
+    );
+
+    let failed = hostfacts(&[".kernel | keys"]);
+    assert_eq!(failed.status.code(), Some(5));
+    assert!(failed.stdout.is_empty());
+    let complaint = String::from_utf8_lossy(&failed.stderr);
+    assert!(complaint.contains("the filter failed"), "{complaint}");
+}
+
+#[test]
 fn it_says_how_it_is_used() {
     let output = hostfacts(&["--help"]);
     assert!(output.status.success());
@@ -104,13 +150,18 @@ fn it_says_how_it_is_used() {
     assert!(help.contains("Prints facts about this machine"), "{help}");
     for status in [
         "  0  every fact",
-        "  2  the arguments",
+        "  2  the arguments or the filter",
+        "  5  the filter failed",
         "  3  some facts",
         "141  whatever",
     ] {
         assert!(help.contains(status), "{status} in {help}");
     }
     assert!(help.contains("Usage: hostfacts"), "{help}");
+    assert!(
+        help.contains("[FILTER]") && help.contains("--raw-output"),
+        "{help}"
+    );
 }
 
 #[test]

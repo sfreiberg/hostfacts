@@ -11,18 +11,21 @@ pub(crate) enum Status {
     BadArguments,
     SomeFactsMissing,
     NotWritten,
+    /// What `jq` exits with when a filter fails on what it's given.
+    FilterFailed,
     /// A shell reports 141 for a program stopped because its reader went
     /// away, which is what this amounts to.
     ReaderLeft,
 }
 
 impl Status {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Complete,
         Self::NothingGathered,
         Self::BadArguments,
         Self::SomeFactsMissing,
         Self::NotWritten,
+        Self::FilterFailed,
         Self::ReaderLeft,
     ];
 
@@ -33,6 +36,7 @@ impl Status {
             Self::BadArguments => 2,
             Self::SomeFactsMissing => 3,
             Self::NotWritten => 4,
+            Self::FilterFailed => 5,
             Self::ReaderLeft => 141,
         }
     }
@@ -41,9 +45,10 @@ impl Status {
         match self {
             Self::Complete => "every fact was gathered and printed",
             Self::NothingGathered => "no facts could be gathered",
-            Self::BadArguments => "the arguments made no sense",
+            Self::BadArguments => "the arguments or the filter made no sense",
             Self::SomeFactsMissing => "some facts couldn't be gathered, and the rest were printed",
             Self::NotWritten => "the facts were gathered but couldn't be written out",
+            Self::FilterFailed => "the filter failed on these facts",
             Self::ReaderLeft => "whatever was reading the facts stopped before the end",
         }
     }

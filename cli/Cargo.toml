@@ -15,10 +15,13 @@ doc = false
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 hostfacts.workspace = true
+jaq-core = "3.2.0"
+jaq-json = "2.0.4"
+jaq-std = "3.0.5"
 serde = "1.0.230"
 # Only what writes YAML. Reading it is for the tests.
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["serialize"] }
-serde_json = "1.0.158"
+serde_json = { version = "1.0.158", features = ["preserve_order"] }
 
 [dev-dependencies]
 serde-saphyr = { version = "3.2.0", default-features = false, features = ["serialize", "deserialize"] }

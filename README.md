@@ -35,15 +35,37 @@ reader of the older YAML 1.1, such as Ruby's, takes a few more shapes for
 numbers, `1,000` and `02:00` among them. No fact has those shapes today, but an
 interface or a service could be named so. JSON has no such doubt.
 
+A filter picks facts out. It's written in [jq](https://jqlang.org)'s language:
+
+```
+$ hostfacts .os.name
+Ubuntu
+$ hostfacts '.networking.interfaces | keys'
+- eth0
+- lo
+$ hostfacts -o json '.networking.interfaces | to_entries[] | select(.value.mtu > 1500) | .key'
+"lo"
+```
+
+A name with a dot or a space in it is quoted, as in
+`.networking.interfaces."eth0.100".ip`. `-r`, or `--raw-output`, prints text
+that's picked out as it is, without the quotes a format would put on it, which
+is what a shell script wants:
+
+```
+major=$(hostfacts -r .os.release.major)
+```
+
 Its exit status says how it went:
 
 | Status | Meaning |
 |---|---|
 | 0 | Every fact was gathered and printed. |
 | 1 | No facts could be gathered. |
-| 2 | The arguments made no sense. |
+| 2 | The arguments or the filter made no sense. |
 | 3 | Some facts couldn't be gathered, and the rest were printed. |
 | 4 | The facts were gathered but couldn't be written out. |
+| 5 | The filter failed on these facts. |
 | 141 | Whatever was reading the facts stopped before the end. |
 
 ## Using the library
