@@ -11,13 +11,30 @@ pub struct Mountpoint {
     pub device: String,
     /// The kind of filesystem it is, such as `ext4`, `apfs` or `nfs4`.
     pub filesystem: String,
-    /// How it's mounted, in the system's own words, such as `rw` and `noatime`
-    /// on Linux or `local` and `read-only` on a Mac.
+    /// How it's mounted, such as `rw` and `noatime` on Linux or `local` and
+    /// `readonly` on a Mac. A Mac leaves it out of a mount with none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
-    /// How much it holds. Left out for a share, whose size is its server's to
-    /// say, and where the system wouldn't say.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size_bytes: Option<u64>,
+    /// How much it holds and how full it is. Left out for a share on Linux,
+    /// which would have to ask the server, and a server that's gone never
+    /// answers.
+    #[serde(flatten)]
+    pub space: Option<Space>,
+}
+
+/// How much a filesystem holds and how full it is, in bytes and as facter
+/// words each for people, such as `1.82 TiB`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Space {
+    pub size_bytes: u64,
+    /// What's free to whoever isn't root.
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+    /// How full it is, such as `45.23%`.
+    pub capacity: String,
+    pub size: String,
+    pub available: String,
+    pub used: String,
 }
 
 #[cfg(test)]
@@ -26,21 +43,40 @@ mod tests {
 
     #[test]
     fn a_mount_is_written_as_facter_names_it() {
-        let mountpoint = |device: &str, size_bytes| Mountpoint {
-            device: device.to_string(),
+        let mut mountpoint = Mountpoint {
+            device: "/dev/sda1".to_string(),
             filesystem: "ext4".to_string(),
             options: vec!["rw".to_string()],
-            size_bytes,
+            space: Some(Space {
+                size_bytes: 4096,
+                available_bytes: 1024,
+                used_bytes: 3072,
+                capacity: "75.00%".to_string(),
+                size: "4.00 KiB".to_string(),
+                available: "1.00 KiB".to_string(),
+                used: "3.00 KiB".to_string(),
+            }),
         };
-        let written = serde_json::to_value(mountpoint("/dev/sda1", Some(4096))).unwrap();
+        let written = serde_json::to_value(&mountpoint).unwrap();
         let expected = serde_json::json!({
             "device": "/dev/sda1",
             "filesystem": "ext4",
             "options": ["rw"],
             "size_bytes": 4096,
+            "available_bytes": 1024,
+            "used_bytes": 3072,
+            "capacity": "75.00%",
+            "size": "4.00 KiB",
+            "available": "1.00 KiB",
+            "used": "3.00 KiB",
         });
         assert_eq!(written, expected);
-        let written = serde_json::to_value(mountpoint("files:/home", None)).unwrap();
-        assert!(written.get("size_bytes").is_none());
+
+        // A share that isn't asked, mounted with nothing to say of how.
+        mountpoint.space = None;
+        mountpoint.options.clear();
+        let written = serde_json::to_value(&mountpoint).unwrap();
+        let expected = serde_json::json!({ "device": "/dev/sda1", "filesystem": "ext4" });
+        assert_eq!(written, expected);
     }
 }

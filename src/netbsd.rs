@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
-use crate::mount_table::{Listed as ListedMount, Wording, text};
+use crate::mount_table::{Listed as ListedMount, Options, text};
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
@@ -18,31 +18,28 @@ pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "NetBSD";
 
-/// How NetBSD words its mounts, as its `mount` does.
-const MOUNTS: Wording = Wording {
-    kernels_own: &["fdesc", "kernfs", "mfs", "procfs", "ptyfs", "tmpfs"],
-    local: libc::MNT_LOCAL as u64,
-    options: &[
-        (libc::MNT_LOCAL as u64, "local"),
-        (libc::MNT_NODEV as u64, "nodev"),
-        (libc::MNT_NOEXEC as u64, "noexec"),
-        (libc::MNT_NOSUID as u64, "nosuid"),
-        (libc::MNT_RDONLY as u64, "read-only"),
-        (libc::MNT_SYNCHRONOUS as u64, "synchronous"),
-        (libc::MNT_ASYNC as u64, "asynchronous"),
-        (libc::MNT_UNION as u64, "union"),
-        (libc::MNT_QUOTA as u64, "with quotas"),
-        (libc::MNT_NOATIME as u64, "noatime"),
-        (libc::MNT_LOG as u64, "log"),
-        (libc::MNT_SOFTDEP as u64, "soft dependencies"),
-        (libc::MNT_AUTOMOUNTED as u64, "automounted"),
-    ],
-};
+/// The bit set on the root's mount, which `libc` has no name for.
+const ROOTFS: u64 = 0x4000;
+
+/// What's set on NetBSD's mounts, worded as facter words them for the BSDs.
+const MOUNT_OPTIONS: &Options = &[
+    (libc::MNT_RDONLY as u64, "read-only"),
+    (libc::MNT_SYNCHRONOUS as u64, "synchronous"),
+    (libc::MNT_NOEXEC as u64, "noexec"),
+    (libc::MNT_NOSUID as u64, "nosuid"),
+    (libc::MNT_UNION as u64, "union"),
+    (libc::MNT_ASYNC as u64, "asynchronous"),
+    (libc::MNT_EXPORTED as u64, "exported"),
+    (libc::MNT_LOCAL as u64, "local"),
+    (libc::MNT_QUOTA as u64, "quotas"),
+    (ROOTFS, "rootfs"),
+    (libc::MNT_NOATIME as u64, "noatime"),
+];
 
 /// What's mounted, by path, or why it couldn't be listed.
 pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, String>> {
     let listed = listed_mounts();
-    Some(listed.map(|listed| crate::mount_table::mountpoints(listed, &MOUNTS)))
+    Some(listed.map(|listed| crate::bsd::mountpoints(listed, MOUNT_OPTIONS)))
 }
 
 /// Every mount the kernel lists, or why it wouldn't list them. It's asked for
@@ -66,12 +63,17 @@ fn listed_mounts() -> Result<Vec<ListedMount>, String> {
     let described = mounts.into_iter().map(|mount| {
         // SAFETY: it's one of those the kernel filled in.
         let mount = unsafe { mount.assume_init() };
+        let bytes = |blocks: u64| blocks.saturating_mul(wide(mount.f_frsize));
         ListedMount {
             path: text(&mount.f_mntonname),
             device: text(&mount.f_mntfromname),
             filesystem: text(&mount.f_fstypename),
             flags: wide(mount.f_flag),
-            size_bytes: wide(mount.f_blocks).checked_mul(wide(mount.f_frsize)),
+            space: crate::bsd::how_full(
+                bytes(wide(mount.f_blocks)),
+                bytes(wide(mount.f_bfree)),
+                bytes(wide(mount.f_bavail)),
+            ),
         }
     });
     Ok(described.collect())

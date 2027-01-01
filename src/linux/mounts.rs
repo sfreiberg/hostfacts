@@ -5,26 +5,14 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::mem::MaybeUninit;
 
+use crate::mountpoints::Space;
 use crate::unix::wide;
+use crate::unlisted_mounts::unlisted;
 use crate::{Mountpoint, mounts};
 
-/// Filesystems that are the kernel's own or are kept in memory, and so aren't
-/// part of what the host is. Most hold nothing and wouldn't be listed anyway.
-/// `autofs` is among them so that it isn't asked its size, which would mount
-/// whatever it's waiting to.
-const KERNELS_OWN: [&str; 8] = [
-    "autofs",
-    "devtmpfs",
-    "efivarfs",
-    "hugetlbfs",
-    "proc",
-    "ramfs",
-    "sysfs",
-    "tmpfs",
-];
-
-/// Filesystems that are somewhere else, whose size is the server's to say. A
-/// server that's gone would never answer, and the facts would wait for it.
+/// Filesystems that are somewhere else. To say how full one is, the kernel
+/// asks its server, and a server that's gone never answers, so these aren't
+/// asked and the facts can't be held up by one.
 const SHARES: [&str; 12] = [
     "9p",
     "afs",
@@ -40,35 +28,60 @@ const SHARES: [&str; 12] = [
     "smb3",
 ];
 
+/// What the kernel calls the root's device where nothing in `/dev` has the
+/// name.
+const ROOT: &str = "/dev/root";
+
 /// What's mounted, by path, or why it couldn't be listed.
 pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, String>> {
-    let table = std::fs::read_to_string("/proc/self/mounts").map_err(|error| error.to_string());
-    Some(table.map(|table| mounts::listed(table.lines().filter_map(mounted))))
+    let table = std::fs::read("/proc/self/mounts").map_err(|error| error.to_string());
+    Some(table.map(|table| {
+        // A name that isn't text still leaves the others readable.
+        let table = String::from_utf8_lossy(&table);
+        let root = root_device();
+        let mounted = table
+            .lines()
+            .filter_map(|line| mounted(line, root.as_deref()));
+        mounted.collect()
+    }))
 }
 
 /// One line of the kernel's list, such as
-/// `/dev/sda1 /boot ext4 rw,relatime 0 0`, as a mount to list.
-fn mounted(line: &str) -> Option<(String, Mountpoint)> {
+/// `/dev/sda1 /boot ext4 rw,relatime 0 0`, as a mount to list. `root` is the
+/// device the kernel was started from, if it was told one.
+fn mounted(line: &str, root: Option<&str>) -> Option<(String, Mountpoint)> {
     let mut fields = line.split(' ');
     let device = unescaped(fields.next()?);
     let path = unescaped(fields.next()?);
     let filesystem = fields.next()?.to_string();
-    let options = fields.next()?.split(',').map(String::from).collect();
-    if KERNELS_OWN.contains(&filesystem.as_str()) {
+    let options = fields.next()?.split(',').map(unescaped).collect();
+    if unlisted(&path, &filesystem) {
         return None;
     }
-    let size_bytes = if is_share(&filesystem) {
-        None
-    } else {
-        size_of(&path)
-    };
     let mountpoint = Mountpoint {
-        device,
+        device: match root {
+            Some(root) if device == ROOT => root.to_string(),
+            _ => device,
+        },
+        space: (!is_share(&filesystem)).then(|| space_of(&path)),
         filesystem,
         options,
-        size_bytes,
     };
     Some((path, mountpoint))
+}
+
+/// The device the kernel was told to start from, such as `/dev/sda1`, which
+/// is what `/dev/root` stands for. One it was told by a label or an ID isn't
+/// looked up.
+fn root_device() -> Option<String> {
+    let started_with = std::fs::read_to_string("/proc/cmdline").ok()?;
+    named_root(&started_with)
+}
+
+fn named_root(started_with: &str) -> Option<String> {
+    let mut words = started_with.split_whitespace();
+    let root = words.find_map(|word| word.strip_prefix("root="))?;
+    (!root.is_empty() && !root.contains('=')).then(|| root.to_string())
 }
 
 /// Whether a filesystem is somewhere else. One run by a program, such as
@@ -85,16 +98,16 @@ fn unescaped(written: &str) -> String {
     let mut name = Vec::with_capacity(written.len());
     let mut rest = written.as_bytes();
     while let Some((&byte, after)) = rest.split_first() {
-        let escaped = after.get(..3).and_then(|digits| {
+        let escaped = after.get(..3).filter(|_| byte == b'\\').and_then(|digits| {
             let digits = std::str::from_utf8(digits).ok()?;
             u8::from_str_radix(digits, 8).ok()
         });
         match escaped {
-            Some(escaped) if byte == b'\\' => {
+            Some(escaped) => {
                 name.push(escaped);
                 rest = &after[3..];
             }
-            _ => {
+            None => {
                 name.push(byte);
                 rest = after;
             }
@@ -103,17 +116,29 @@ fn unescaped(written: &str) -> String {
     String::from_utf8_lossy(&name).into_owned()
 }
 
-/// How much the filesystem mounted at a path holds, if it says.
-fn size_of(path: &str) -> Option<u64> {
+/// How much the filesystem mounted at a path holds and how full it is. One
+/// that won't say is given as holding nothing, as facter has it.
+fn space_of(path: &str) -> Space {
+    let Some(described) = described(path) else {
+        return mounts::space(0, 0, 0, 0);
+    };
+    let block = wide(described.f_frsize);
+    let bytes = |blocks: u64| blocks.saturating_mul(block);
+    let size = bytes(wide(described.f_blocks));
+    let available = bytes(wide(described.f_bavail));
+    let used = size.saturating_sub(bytes(wide(described.f_bfree)));
+    // How full it is to whoever isn't root, who can't use what's kept back.
+    mounts::space(size, available, used, used.saturating_add(available))
+}
+
+/// What the filesystem mounted at a path says of itself.
+fn described(path: &str) -> Option<libc::statvfs> {
     let path = CString::new(path).ok()?;
     let mut described = MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: the path ends with a NUL, and there's room for all it fills in.
-    if unsafe { libc::statvfs(path.as_ptr(), described.as_mut_ptr()) } != 0 {
-        return None;
-    }
+    let asked = unsafe { libc::statvfs(path.as_ptr(), described.as_mut_ptr()) };
     // SAFETY: it said it filled it in.
-    let described = unsafe { described.assume_init() };
-    wide(described.f_blocks).checked_mul(wide(described.f_frsize))
+    (asked == 0).then(|| unsafe { described.assume_init() })
 }
 
 /// The filesystems the kernel can mount from a disk, such as `ext4,xfs`.
@@ -142,32 +167,59 @@ mod tests {
 
     #[test]
     fn a_line_of_the_kernels_list_is_a_mount() {
-        let (path, mountpoint) = mounted("/dev/root / ext4 rw,relatime,discard 0 0").unwrap();
+        let line = "/dev/sda1 / ext4 rw,relatime,discard 0 0";
+        let (path, mountpoint) = mounted(line, None).unwrap();
         assert_eq!(path, "/");
-        assert_eq!(mountpoint.device, "/dev/root");
+        assert_eq!(mountpoint.device, "/dev/sda1");
         assert_eq!(mountpoint.filesystem, "ext4");
         assert_eq!(mountpoint.options, ["rw", "relatime", "discard"]);
         // Whatever this host has at its root holds something.
-        assert!(mountpoint.size_bytes.unwrap() > 0);
-        assert_eq!(mounted("/dev/sda1"), None);
-        assert_eq!(mounted(""), None);
+        let space = mountpoint.space.unwrap();
+        assert!(space.size_bytes > 0);
+        assert!(space.used_bytes <= space.size_bytes);
+        assert!(space.available_bytes <= space.size_bytes);
+        assert!(space.capacity.ends_with('%'), "{}", space.capacity);
+        assert_eq!(mounted("/dev/sda1", None), None);
+        assert_eq!(mounted("", None), None);
     }
 
     #[test]
-    fn the_kernels_own_filesystems_are_not_mounts_to_list() {
-        assert_eq!(mounted("proc /proc proc rw,nosuid 0 0"), None);
-        assert_eq!(mounted("tmpfs /run tmpfs rw,nosuid,size=800000k 0 0"), None);
-        assert_eq!(mounted("systemd-1 /net autofs rw,relatime 0 0"), None);
-    }
-
-    #[test]
-    fn a_share_is_listed_without_being_asked_its_size() {
-        // The server isn't there, and it isn't waited for.
-        let line = "files.example.invalid:/home /nowhere/at/all nfs4 rw,hard 0 0";
-        let (path, mountpoint) = mounted(line).unwrap();
+    fn the_mounts_facter_leaves_out_are_left_out() {
+        assert_eq!(mounted("proc /proc proc rw,nosuid 0 0", None), None);
+        assert_eq!(mounted("sysfs /sys sysfs rw 0 0", None), None);
+        assert_eq!(mounted("systemd-1 /net autofs rw,relatime 0 0", None), None);
+        // What's kept in memory is listed.
+        let (path, mountpoint) = mounted("tmpfs /nowhere/at/all tmpfs rw 0 0", None).unwrap();
         assert_eq!(path, "/nowhere/at/all");
-        assert_eq!(mountpoint.device, "files.example.invalid:/home");
-        assert_eq!(mountpoint.size_bytes, None);
+        assert_eq!(mountpoint.filesystem, "tmpfs");
+    }
+
+    #[test]
+    fn the_root_device_is_the_one_the_kernel_was_started_from() {
+        let line = "/dev/root / ext4 rw 0 0";
+        let device = |root| mounted(line, root).unwrap().1.device;
+        assert_eq!(device(Some("/dev/vda1")), "/dev/vda1");
+        assert_eq!(device(None), "/dev/root");
+        // Only what's called the root's device stands for it.
+        let (_, other) = mounted("/dev/sdb1 / ext4 rw 0 0", Some("/dev/vda1")).unwrap();
+        assert_eq!(other.device, "/dev/sdb1");
+
+        let started = "BOOT_IMAGE=/vmlinuz root=/dev/vda1 ro quiet";
+        assert_eq!(named_root(started).as_deref(), Some("/dev/vda1"));
+        assert_eq!(named_root("ro root=UUID=0a1b-2c3d quiet"), None);
+        assert_eq!(named_root("ro root=PARTUUID=0a1b-02"), None);
+        assert_eq!(named_root("ro quiet"), None);
+        assert_eq!(named_root("ro root= quiet"), None);
+    }
+
+    #[test]
+    fn a_share_is_not_asked_how_full_it_is() {
+        // The root is there to be asked, and as a share it isn't.
+        let line = "files.example.invalid:/ / nfs4 rw,hard 0 0";
+        let (path, mountpoint) = mounted(line, None).unwrap();
+        assert_eq!(path, "/");
+        assert_eq!(mountpoint.device, "files.example.invalid:/");
+        assert_eq!(mountpoint.space, None);
 
         assert!(is_share("cifs"));
         assert!(is_share("fuse.sshfs"));
@@ -177,9 +229,12 @@ mod tests {
     }
 
     #[test]
-    fn a_mount_that_cannot_be_asked_its_size_is_listed_without_one() {
-        let (_, mountpoint) = mounted("/dev/sdz9 /nowhere/at/all ext4 rw 0 0").unwrap();
-        assert_eq!(mountpoint.size_bytes, None);
+    fn a_mount_that_will_not_say_is_given_as_holding_nothing() {
+        let (_, mountpoint) = mounted("/dev/sdz9 /nowhere/at/all ext4 rw 0 0", None).unwrap();
+        let space = mountpoint.space.unwrap();
+        assert_eq!(space.size_bytes, 0);
+        assert_eq!(space.size, "0 bytes");
+        assert_eq!(space.capacity, "100%");
     }
 
     #[test]
@@ -191,14 +246,20 @@ mod tests {
         assert_eq!(unescaped(r"/mnt/a\b"), r"/mnt/a\b");
         assert_eq!(unescaped(r"/mnt/a\04"), r"/mnt/a\04");
         assert_eq!(unescaped("/mnt/données"), "/mnt/données");
+        // Digits that follow anything else are only digits.
+        assert_eq!(unescaped("/mnt/a040"), "/mnt/a040");
+
+        let line = r"//files/share /mnt/my\040share cifs rw,domain=MY\040DOMAIN 0 0";
+        let (path, mountpoint) = mounted(line, None).unwrap();
+        assert_eq!(path, "/mnt/my share");
+        assert_eq!(mountpoint.options, ["rw", "domain=MY DOMAIN"]);
     }
 
     #[test]
-    fn this_hosts_root_is_mounted() {
+    fn this_hosts_mounts_are_listed_without_proc() {
         let mountpoints = mountpoints().unwrap().unwrap();
-        for path in mountpoints.keys() {
-            assert!(path.starts_with('/'), "{path}");
-        }
+        assert!(!mountpoints.is_empty());
+        assert!(!mountpoints.contains_key("/proc"));
     }
 
     #[test]

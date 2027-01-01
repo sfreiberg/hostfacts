@@ -8,51 +8,60 @@ use std::time::{Duration, Instant};
 
 use sysinfo::System;
 
-use crate::mount_table::Wording;
+use crate::mount_table::{self, Options};
 use crate::networking::Listed;
 use crate::os::{MacVersion, Macosx, Os};
 use crate::route_socket::Layout;
 use crate::sysctl::{bytes, number};
 use crate::unix::Topology;
-use crate::{Mountpoint, Processors};
+use crate::{Mountpoint, Processors, Space};
 
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "Darwin";
 
-/// How a Mac words its mounts, as its `mount` does.
-const MOUNTS: Wording = Wording {
-    kernels_own: &["autofs", "devfs"],
-    local: libc::MNT_LOCAL as u64,
-    options: &[
-        (libc::MNT_LOCAL as u64, "local"),
-        (libc::MNT_NODEV as u64, "nodev"),
-        (libc::MNT_NOEXEC as u64, "noexec"),
-        (libc::MNT_NOSUID as u64, "nosuid"),
-        (libc::MNT_RDONLY as u64, "read-only"),
-        (libc::MNT_SYNCHRONOUS as u64, "synchronous"),
-        (libc::MNT_ASYNC as u64, "asynchronous"),
-        (libc::MNT_UNION as u64, "union"),
-        (libc::MNT_QUOTA as u64, "with quotas"),
-        (libc::MNT_JOURNALED as u64, "journaled"),
-        (libc::MNT_NOATIME as u64, "noatime"),
-        (libc::MNT_DONTBROWSE as u64, "nobrowse"),
-        (libc::MNT_AUTOMOUNTED as u64, "automounted"),
-        (libc::MNT_IGNORE_OWNERSHIP as u64, "noowners"),
-        (libc::MNT_CPROTECT as u64, "protect"),
-        (libc::MNT_QUARANTINE as u64, "quarantine"),
-    ],
-};
+/// What's set on a Mac's mounts, as facter words each.
+const MOUNT_OPTIONS: &Options = &[
+    (libc::MNT_RDONLY as u64, "readonly"),
+    (libc::MNT_SYNCHRONOUS as u64, "noasync"),
+    (libc::MNT_NOEXEC as u64, "noexec"),
+    (libc::MNT_NOSUID as u64, "nosuid"),
+    (libc::MNT_NODEV as u64, "nodev"),
+    (libc::MNT_UNION as u64, "union"),
+    (libc::MNT_ASYNC as u64, "async"),
+    (libc::MNT_CPROTECT as u64, "content-protection"),
+    (libc::MNT_EXPORTED as u64, "exported"),
+    (libc::MNT_QUARANTINE as u64, "quarantined"),
+    (libc::MNT_LOCAL as u64, "local"),
+    (libc::MNT_QUOTA as u64, "quota"),
+    (libc::MNT_ROOTFS as u64, "root"),
+    (libc::MNT_DONTBROWSE as u64, "nobrowse"),
+    (libc::MNT_IGNORE_OWNERSHIP as u64, "noowners"),
+    (libc::MNT_AUTOMOUNTED as u64, "automounted"),
+    (libc::MNT_JOURNALED as u64, "journaled"),
+    (libc::MNT_NOUSERXATTR as u64, "nouserxattr"),
+    (libc::MNT_DEFWRITE as u64, "deferwrites"),
+    (libc::MNT_NOATIME as u64, "noatime"),
+];
 
 /// What's mounted, by path, or why it couldn't be listed.
 pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, String>> {
-    let listed = crate::fsstat::listed();
-    Some(listed.map(|listed| crate::mount_table::mountpoints(listed, &MOUNTS)))
+    let listed = crate::fsstat::listed(how_full);
+    Some(listed.map(|listed| mount_table::mountpoints(listed, MOUNT_OPTIONS)))
 }
 
-/// A Mac doesn't say which filesystems it can mount yet.
+/// How full a mount is, as facter works it out for a Mac: what's used is all
+/// that isn't free to whoever isn't root, out of everything.
+fn how_full(size: u64, _free: u64, available: u64) -> Space {
+    crate::mounts::space(size, available, size.saturating_sub(available), size)
+}
+
+/// The kinds of filesystem that are mounted, such as `apfs,autofs,devfs`,
+/// which is what facter gives for a Mac.
 pub(crate) fn filesystems() -> Option<String> {
-    None
+    let listed = crate::fsstat::listed(how_full).ok()?;
+    let kinds: BTreeSet<String> = listed.into_iter().map(|mount| mount.filesystem).collect();
+    crate::said(Some(kinds.into_iter().collect::<Vec<_>>().join(",")))
 }
 
 /// The release is Darwin's, and the version people know is under `macosx`.
@@ -186,6 +195,21 @@ fn text(name: &std::ffi::CStr) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_full_a_mount_is_is_out_of_everything_it_holds() {
+        let space = how_full(1000, 400, 300);
+        assert_eq!(space.used_bytes, 700);
+        assert_eq!(space.capacity, "70.00%");
+    }
+
+    #[test]
+    fn the_filesystems_are_the_kinds_that_are_mounted() {
+        let filesystems = filesystems().unwrap();
+        let kinds: Vec<&str> = filesystems.split(',').collect();
+        assert!(kinds.contains(&"apfs"), "{filesystems}");
+        assert!(kinds.is_sorted(), "{filesystems}");
+    }
 
     fn numbers(full: &str) -> (String, String, Option<String>) {
         let version = version(full).unwrap();

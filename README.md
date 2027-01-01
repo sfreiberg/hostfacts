@@ -98,14 +98,12 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   when it has another that reaches as far, as those are replaced about daily.
   facter takes the first of each. Every address is still listed under
   `bindings` and `bindings6`. NetBSD's privacy addresses aren't told apart yet.
-- Sizes are given in bytes only.
+- Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
-- `mountpoints` gives the size of each filesystem and not how full it is,
-  which changes by the minute. It leaves out the kernel's own filesystems and
-  those kept in memory, such as `proc` and `tmpfs`. A network share is listed
-  without a size, so a server that's gone can't hold the facts up. Windows'
-  volumes aren't listed.
-- `filesystems` is only on Linux.
+- `mountpoints` doesn't say how full a network share is on Linux. To say, the
+  kernel asks the server, and a server that's gone never answers. facter asks.
+- In `mountpoints`, Linux's `/dev/root` is given as the device the kernel was
+  started from when that's a path. facter also looks one up from a `PARTUUID`.
 
 ## License
 

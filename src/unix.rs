@@ -79,10 +79,11 @@ pub(crate) fn interface_name(index: u32) -> Option<String> {
     crate::said(Some(name.to_string_lossy().into_owned()))
 }
 
-/// A number as wide as any of these systems keeps one, whichever width this
-/// one does. They differ in how wide a size or a count is.
-pub(crate) fn wide(number: impl Into<u64>) -> u64 {
-    number.into()
+/// A size or a count as wide as any of these systems keeps one, whichever way
+/// this one does. They differ in how wide one is, and some keep what can't be
+/// less than nothing as a number that can, which is then nothing.
+pub(crate) fn wide(number: impl TryInto<u64>) -> u64 {
+    number.try_into().unwrap_or(0)
 }
 
 /// A release with its numbers apart: `14.1-RELEASE` is 14 and 1.

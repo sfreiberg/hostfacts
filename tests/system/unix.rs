@@ -36,17 +36,26 @@ fn the_root_is_mounted_as_df_says() {
     let fields: Vec<&str> = printed.lines().last().unwrap().split_whitespace().collect();
     let mountpoints = facts().mountpoints.unwrap();
     let root = &mountpoints["/"];
-    assert_eq!(root.device, fields[0]);
-    let blocks: u64 = fields[1].parse().unwrap();
-    assert_eq!(root.size_bytes.unwrap() / 1024, blocks);
+    // `df` doesn't say which device Linux's `/dev/root` stands for.
+    if fields[0] != "/dev/root" {
+        assert_eq!(root.device, fields[0]);
+    }
     assert!(!root.filesystem.is_empty());
+    // Some filesystems share their room with others and change size as those
+    // fill, so it's as `df` says to within a part in a hundred.
+    let said: u64 = fields[1].parse::<u64>().unwrap() * 1024;
+    let size = root.space.as_ref().unwrap().size_bytes;
+    assert!(size.abs_diff(said) <= said / 100, "{size} and {said}");
 }
 
 #[test]
-fn every_mount_listed_is_at_a_path_and_holds_something() {
+fn every_mount_listed_is_at_a_path_and_no_fuller_than_full() {
     for (path, mountpoint) in facts().mountpoints.unwrap() {
         assert!(path.starts_with('/'), "{path}");
         assert!(!mountpoint.filesystem.is_empty(), "{path}");
-        assert_ne!(mountpoint.size_bytes, Some(0), "{path}");
+        if let Some(space) = mountpoint.space {
+            assert!(space.used_bytes <= space.size_bytes, "{path}");
+            assert!(space.capacity.ends_with('%'), "{path}");
+        }
     }
 }

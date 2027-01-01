@@ -42,6 +42,8 @@ mod route_socket;
 mod sysctl;
 #[cfg(unix)]
 mod unix;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+mod unlisted_mounts;
 #[cfg(windows)]
 mod windows;
 
@@ -62,7 +64,7 @@ use std::fmt;
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
-pub use mountpoints::Mountpoint;
+pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
 
@@ -94,11 +96,9 @@ impl std::error::Error for Error {}
 ///
 /// Where this differs from facter:
 /// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
-/// - Sizes are in bytes only.
+/// - Memory is in bytes only.
 /// - `services` lists what's installed, which facter has no fact for.
-/// - `mountpoints` says how much each holds and not how full it is, which is
-///   what the host is doing. It leaves out the kernel's own filesystems and
-///   those kept in memory, such as `proc` and `tmpfs`.
+/// - `mountpoints` doesn't say how full a network share is on Linux.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Facts {
     /// `Linux`, `Darwin`, `windows`, `FreeBSD` or `NetBSD`.
@@ -123,8 +123,8 @@ pub struct Facts {
     /// whose volumes aren't read yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mountpoints: Option<BTreeMap<String, Mountpoint>>,
-    /// The filesystems Linux can mount from a disk, such as `ext4,xfs`. Other
-    /// systems don't say theirs yet.
+    /// The filesystems Linux can mount from a disk, such as `ext4,xfs`, or
+    /// the kinds a Mac has mounted. The others don't say, as in facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystems: Option<String>,
     /// The services Windows has installed, by the names it knows them by, such as
@@ -374,7 +374,12 @@ mod tests {
     fn gathering_twice_gives_the_same_facts() {
         // Whoever keeps a history of these would fill it with false changes. The
         // resolver is left out, as it can answer one time and be too slow the next.
-        let named = || gather_named(Some("web-1"), Some("web-1.example.com")).unwrap();
+        // Nor is what's mounted, as how full it is changes by the moment.
+        let named = || {
+            let mut facts = gather_named(Some("web-1"), Some("web-1.example.com")).unwrap();
+            facts.mountpoints = None;
+            facts
+        };
         assert_eq!(named(), named());
     }
 
