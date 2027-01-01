@@ -16,7 +16,7 @@ doc = false
 clap = { version = "4.6.10", features = ["derive"] }
 hostfacts.workspace = true
 jaq-core = "3.2.0"
-jaq-json = "2.0.4"
+jaq-json = { version = "2.0.4", features = ["serde"] }
 # Every part of it, as its list of what a filter can call is only there whole.
 jaq-std = "3.0.5"
 log = "0.4.35"

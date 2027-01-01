@@ -60,15 +60,17 @@ major=$(hostfacts -r -q .os.release.major)
 With `-r`, what's printed is lines for a shell, with no `---` between them, so
 it isn't YAML to read back.
 
-A filter works as it does in jq, with these differences:
+A filter can't reach past what it's given. It has no `env` or `$ENV` to read
+the environment, no `now` or `localtime` to read the clock and the timezone, no
+`halt` to end the program, and no `input` to read anything more, so what it
+gives depends on the facts alone.
 
-- It can't read the environment, so there's no `env` or `$ENV`, and it has
-  nothing but the facts to read, so no `input`.
-- Dividing by nothing gives the largest number there is, where jq refuses.
-- A whole number past 64 bits is rounded to the nearest one a float can hold.
+The filters are run by [jaq](https://github.com/01mf02/jaq), which differs
+from jq in some smaller ways that its own page lists.
 
 `hostfacts version` prints the version, the commit it was built from, the Rust
-compiler that built it, and when. It takes `-o` too.
+compiler that built it, and when. It takes `-o`, `-q` and `-r` too, so
+`hostfacts version -r -q .commit` prints the commit alone.
 
 Its exit status says how it went:
 

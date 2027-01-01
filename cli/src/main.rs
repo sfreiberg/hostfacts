@@ -39,12 +39,26 @@ struct Arguments {
         overrides_with = "output"
     )]
     output: Format,
-    /// A filter in jq's language that picks facts out, such as `.os.name`
-    #[arg(short, long, value_name = "FILTER")]
+    /// A filter in jq's language that picks out part of what's printed, such
+    /// as `.os.name`. If it's given more than once, the last one counts
+    #[arg(
+        short,
+        long,
+        global = true,
+        value_name = "FILTER",
+        allow_hyphen_values = true,
+        overrides_with = "query"
+    )]
     query: Option<String>,
     /// Print text a filter picks out as it is, without quotes, a line each,
     /// for a shell to take
-    #[arg(short, long, requires = "query", overrides_with = "raw_output")]
+    #[arg(
+        short,
+        long,
+        global = true,
+        requires = "query",
+        overrides_with = "raw_output"
+    )]
     raw_output: bool,
     /// What to print, which is the facts unless something else is asked for.
     #[command(subcommand)]
@@ -62,8 +76,6 @@ enum Command {
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
     query::hear_filters();
-    // Neither is held while the facts are gathered, so anything else that has
-    // something to say can say it.
     let (output, complaints) = (&mut io::stdout(), &mut io::stderr());
     run(&arguments, hostfacts::gather, output, complaints).into()
 }
@@ -77,10 +89,7 @@ fn run(
     output: &mut impl Write,
     complaints: &mut impl Write,
 ) -> Status {
-    if arguments.command == Some(Command::Version) {
-        return print(&BuildInfo::current(), arguments.output, output, complaints);
-    }
-    // A filter that can't be read is refused before anything is gathered, as
+    // A filter that can't be read is refused before anything else is done, as
     // any other argument would be.
     let filter = match arguments.query.as_deref().map(Filter::compile).transpose() {
         Ok(filter) => filter,
@@ -89,6 +98,14 @@ fn run(
             return unreadable.status();
         }
     };
+    let showing = Showing {
+        filter: filter.as_ref(),
+        format: arguments.output,
+        raw: arguments.raw_output,
+    };
+    if arguments.command == Some(Command::Version) {
+        return show(&BuildInfo::current(), showing, output, complaints);
+    }
     let facts = match gather() {
         Ok(facts) => facts,
         Err(error) => {
@@ -96,66 +113,55 @@ fn run(
             return Status::NothingGathered;
         }
     };
-    // The facts that could be gathered are still printed.
+    // The facts that could be gathered are still shown.
     for error in &facts.errors {
         complain(complaints, &error.to_string());
     }
-    let printed = match &filter {
-        None => print(&facts, arguments.output, output, complaints),
-        Some(filter) => print_picked(filter, &facts, arguments, output, complaints),
-    };
-    match printed {
+    match show(&facts, showing, output, complaints) {
         Status::Complete if !facts.errors.is_empty() => Status::SomeFactsMissing,
         status => status,
     }
 }
 
-/// Prints something to `output`, and gives the status to exit with.
-fn print(
-    printed: &impl Serialize,
+/// How to show something: all of it or what a filter picks out, and in what
+/// format.
+#[derive(Clone, Copy)]
+struct Showing<'a> {
+    filter: Option<&'a Filter>,
     format: Format,
-    output: &mut impl Write,
-    complaints: &mut impl Write,
-) -> Status {
-    status_of(output::write(printed, format, output), complaints)
+    /// Whether text a filter picks out is printed as it is.
+    raw: bool,
 }
 
-/// Prints what a filter picks out of the facts, each thing as it's picked, so
-/// that a reader who has enough can stop a filter that has no end. What's
-/// picked out before a failure stays printed, as with `jq`.
-fn print_picked(
-    filter: &Filter,
-    facts: &Facts,
-    arguments: &Arguments,
+/// Prints something to `output`, or what a filter picks out of it, and gives
+/// the status to exit with.
+fn show(
+    shown: &impl Serialize,
+    showing: Showing<'_>,
     output: &mut impl Write,
     complaints: &mut impl Write,
 ) -> Status {
-    let picked = match filter.run(facts) {
-        Ok(picked) => picked,
-        Err(error) => {
-            complain(complaints, &error.to_string());
-            return error.status();
+    let Some(filter) = showing.filter else {
+        return status_of(output::write(shown, showing.format, output), complaints);
+    };
+    let results = match filter.run(shown) {
+        Ok(results) => results,
+        Err(unprepared) => {
+            complain(complaints, &unprepared.to_string());
+            return unprepared.status();
         }
     };
-    // What's picked out is gathered up and sent on when there's enough of it,
-    // and not in a piece for each.
-    let mut output = BufWriter::new(output);
-    for (place, picked) in picked.enumerate() {
-        let written = picked.map(|picked| {
-            output::write_picked(
-                &picked,
-                place,
-                arguments.output,
-                arguments.raw_output,
-                &mut output,
-            )
-        });
-        match written {
-            Ok(Ok(())) => {}
-            Ok(Err(unwritten)) => return status_of(Err(unwritten), complaints),
+    // Each thing is printed as it's picked out, so that a reader who has
+    // enough can stop a filter that has no end. They're gathered up and sent
+    // on when there's enough of them, and not in a piece for each.
+    let mut buffered = BufWriter::new(output);
+    for (place, result) in results.enumerate() {
+        let value = match result {
+            Ok(value) => value,
             Err(failed) => {
-                // What came before the failure is sent on before it's said.
-                let sent = status_of(output.flush(), complaints);
+                // What was picked out before the failure stays printed, as
+                // with `jq`, and is sent on before the failure is said.
+                let sent = status_of(buffered.flush(), complaints);
                 complain(complaints, &failed.to_string());
                 return if sent == Status::Complete {
                     failed.status()
@@ -163,9 +169,14 @@ fn print_picked(
                     sent
                 };
             }
+        };
+        let written =
+            output::write_picked(&value, place, showing.format, showing.raw, &mut buffered);
+        if written.is_err() {
+            return status_of(written, complaints);
         }
     }
-    status_of(output.flush(), complaints)
+    status_of(buffered.flush(), complaints)
 }
 
 /// The status for how writing something out went.
@@ -268,6 +279,8 @@ mod tests {
             Format::Json
         );
         assert!(parsed(&["hostfacts", "-q", ".", "-r", "-r"]).1);
+        let twice = Arguments::parse_from(["hostfacts", "-q", ".os", "-q", ".kernel"]);
+        assert_eq!(twice.query.as_deref(), Some(".kernel"));
     }
 
     #[test]
@@ -340,8 +353,15 @@ mod tests {
         // Text is only printed as it is when a filter picks it out.
         assert!(Arguments::try_parse_from(["hostfacts", "-r"]).is_err());
         assert!(Arguments::try_parse_from(["hostfacts", "-q"]).is_err());
-        // The subcommand has no facts to pick from.
-        assert!(Arguments::try_parse_from(["hostfacts", "version", "-q", ".os"]).is_err());
+        // One that starts with a dash is still the filter.
+        let negative = Arguments::parse_from(["hostfacts", "-q", "-(.processors.count)"]);
+        assert_eq!(negative.query.as_deref(), Some("-(.processors.count)"));
+        assert_eq!(
+            Arguments::parse_from(["hostfacts", "-q", "-1"])
+                .query
+                .as_deref(),
+            Some("-1")
+        );
     }
 
     #[test]
@@ -433,18 +453,29 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_that_halts_ends_there() {
-        let facts = facts();
-        let kernel = facts.kernel;
-        let (status, printed, complaints) = ran(&["-q", ".kernel, halt, .os"], facts);
-        assert_eq!(status, Status::Complete);
-        assert_eq!(printed, format!("{kernel}\n"));
-        assert_eq!(complaints, "");
+    fn a_filter_picks_from_the_version_as_it_does_from_the_facts() {
+        let version = env!("CARGO_PKG_VERSION");
+        // Before the subcommand or after it.
+        for arguments in [
+            ["version", "-q", ".version", "-r"],
+            ["-r", "-q", ".version", "version"],
+        ] {
+            let (status, printed, complaints) = ran(&arguments, facts());
+            assert_eq!(status, Status::Complete);
+            assert_eq!(printed, format!("{version}\n"));
+            assert_eq!(complaints, "");
+        }
+        // One that can't be read is refused there too.
+        let (status, printed, _) = ran(&["-q", ".version |", "version"], facts());
+        assert_eq!(status, Status::BadArguments);
+        assert_eq!(printed, "");
     }
 
     #[test]
     fn a_filter_with_no_end_stops_when_its_reader_has_gone() {
-        let arguments = Arguments::parse_from(["hostfacts", "-q", "repeat(.kernel)"]);
+        // It would end, but not soon, so a filter that isn't stopped is noticed.
+        let arguments =
+            Arguments::parse_from(["hostfacts", "-q", "limit(100000000; repeat(.kernel))"]);
         let mut complaints = Vec::new();
         let mut gone = Broken(ErrorKind::BrokenPipe);
         let status = run(&arguments, || Ok(facts()), &mut gone, &mut complaints);

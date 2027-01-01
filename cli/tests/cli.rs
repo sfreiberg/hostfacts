@@ -123,7 +123,8 @@ fn a_filter_with_no_end_stops_when_its_reader_does() {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let status = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
-        .args(["-q", "repeat(.kernel)"])
+        // It would end, but not soon, so a filter that isn't stopped is noticed.
+        .args(["-q", "limit(100000000; repeat(.kernel))"])
         .stdout(writer)
         .status()
         .unwrap();
@@ -132,7 +133,7 @@ fn a_filter_with_no_end_stops_when_its_reader_does() {
 
 #[test]
 fn a_filter_cannot_read_the_environment_it_runs_in() {
-    for filter in ["env", "env.HOME", "$ENV.HOME"] {
+    for filter in ["env", "env.HOME", "$ENV.HOME", "now", "halt"] {
         let output = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
             .args(["-q", filter])
             .env("HOSTFACTS_TEST_SECRET", "not-to-be-printed")
@@ -143,6 +144,13 @@ fn a_filter_cannot_read_the_environment_it_runs_in() {
         let complaint = String::from_utf8_lossy(&output.stderr);
         assert!(!complaint.contains("not-to-be-printed"), "{complaint}");
     }
+}
+
+#[test]
+fn a_filter_picks_from_the_version_too() {
+    let output = hostfacts(&["version", "-q", ".version", "-r"]);
+    assert!(output.status.success());
+    assert_eq!(printed(&output), format!("{}\n", env!("CARGO_PKG_VERSION")));
 }
 
 #[test]
