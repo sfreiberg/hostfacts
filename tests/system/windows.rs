@@ -137,8 +137,8 @@ fn an_interface_is_not_known_by_a_privacy_address_when_it_has_one_that_lasts() {
     // Each address a router gave the start of, by its interface, and whether
     // Windows made up the rest at random, as it does for the ones it replaces.
     let listed = powershell(
-        "Get-NetIPAddress -AddressFamily IPv6 -PrefixOrigin RouterAdvertisement \
-         -ErrorAction SilentlyContinue | \
+        "Get-NetIPAddress -AddressFamily IPv6 | \
+         Where-Object { $_.PrefixOrigin -eq 'RouterAdvertisement' } | \
          ForEach-Object { $_.InterfaceAlias + '|' + $_.IPAddress + '|' + $_.SuffixOrigin }",
     );
     for (name, interface) in facts().networking.interfaces.unwrap() {
