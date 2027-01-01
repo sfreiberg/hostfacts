@@ -17,23 +17,17 @@ use crate::status::Status;
 #[derive(Debug, Parser)]
 #[command(name = "hostfacts", version, after_help = Status::table())]
 struct Arguments {
-    /// Print the facts as YAML, which is what's printed if nothing is asked for
-    #[arg(long, overrides_with = "json")]
-    yaml: bool,
-    /// Print the facts as JSON
-    #[arg(long, overrides_with = "yaml")]
-    json: bool,
-}
-
-impl Arguments {
-    /// The format asked for last, or YAML if none was.
-    fn format(&self) -> Format {
-        if self.json {
-            Format::Json
-        } else {
-            Format::Yaml
-        }
-    }
+    /// The format to print the facts in. If it's given more than once, the
+    /// last one counts
+    #[arg(
+        short,
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        default_value_t = Format::Yaml,
+        overrides_with = "output"
+    )]
+    output: Format,
 }
 
 fn main() -> ExitCode {
@@ -41,7 +35,7 @@ fn main() -> ExitCode {
     let status = match hostfacts::gather() {
         Ok(facts) => report(
             &facts,
-            arguments.format(),
+            arguments.output,
             &mut io::stdout().lock(),
             &mut io::stderr().lock(),
         ),
@@ -119,14 +113,36 @@ mod tests {
     }
 
     #[test]
-    fn the_format_asked_for_last_is_the_one_printed() {
-        let format = |arguments: &[&str]| Arguments::parse_from(arguments).format();
+    fn the_format_is_yaml_unless_another_is_asked_for() {
+        let format = |arguments: &[&str]| Arguments::parse_from(arguments).output;
         assert_eq!(format(&["hostfacts"]), Format::Yaml);
-        assert_eq!(format(&["hostfacts", "--yaml"]), Format::Yaml);
-        assert_eq!(format(&["hostfacts", "--json"]), Format::Json);
-        // As when one is set in an alias and the other is typed after it.
-        assert_eq!(format(&["hostfacts", "--json", "--yaml"]), Format::Yaml);
-        assert_eq!(format(&["hostfacts", "--yaml", "--json"]), Format::Json);
+        assert_eq!(format(&["hostfacts", "-o", "yaml"]), Format::Yaml);
+        assert_eq!(format(&["hostfacts", "-o", "json"]), Format::Json);
+        assert_eq!(format(&["hostfacts", "--output", "json"]), Format::Json);
+        assert_eq!(format(&["hostfacts", "--output=json"]), Format::Json);
+        assert_eq!(format(&["hostfacts", "-ojson"]), Format::Json);
+    }
+
+    #[test]
+    fn the_format_asked_for_last_is_the_one_printed() {
+        // As when one is set in an alias and another is typed after it.
+        let format = |arguments: &[&str]| Arguments::parse_from(arguments).output;
+        assert_eq!(
+            format(&["hostfacts", "-o", "json", "-o", "yaml"]),
+            Format::Yaml
+        );
+        assert_eq!(
+            format(&["hostfacts", "-o", "yaml", "--output", "json"]),
+            Format::Json
+        );
+    }
+
+    #[test]
+    fn a_format_it_does_not_have_is_refused() {
+        assert!(Arguments::try_parse_from(["hostfacts", "-o", "toml"]).is_err());
+        assert!(Arguments::try_parse_from(["hostfacts", "-o"]).is_err());
+        // The flags there were before this one.
+        assert!(Arguments::try_parse_from(["hostfacts", "--json"]).is_err());
     }
 
     #[test]

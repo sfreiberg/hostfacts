@@ -2,10 +2,11 @@
 
 use std::io::{self, Write};
 
+use clap::ValueEnum;
 use serde::Serialize;
 
-/// How the facts are written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How the facts are written. Each is named on the command line as it is here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Format {
     Yaml,
     Json,

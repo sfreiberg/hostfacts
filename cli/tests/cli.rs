@@ -15,7 +15,7 @@ fn printed(output: &Output) -> String {
 
 #[test]
 fn the_facts_are_printed_as_yaml_unless_something_else_is_asked_for() {
-    for arguments in [&[][..], &["--yaml"]] {
+    for arguments in [&[][..], &["-o", "yaml"], &["--output", "yaml"]] {
         let output = hostfacts(arguments);
         assert!(output.status.success());
         let printed = printed(&output);
@@ -29,7 +29,7 @@ fn the_facts_are_printed_as_yaml_unless_something_else_is_asked_for() {
 
 #[test]
 fn the_facts_are_printed_as_json_when_asked() {
-    let output = hostfacts(&["--json"]);
+    let output = hostfacts(&["-o", "json"]);
     assert!(output.status.success());
     let facts: serde_json::Value = serde_json::from_str(&printed(&output)).unwrap();
     assert!(facts["kernel"].is_string());
@@ -39,7 +39,8 @@ fn the_facts_are_printed_as_json_when_asked() {
 
 #[test]
 fn both_formats_say_the_same_kernel() {
-    let facts: serde_json::Value = serde_json::from_str(&printed(&hostfacts(&["--json"]))).unwrap();
+    let facts: serde_json::Value =
+        serde_json::from_str(&printed(&hostfacts(&["-o", "json"]))).unwrap();
     let kernel = facts["kernel"].as_str().unwrap();
     let yaml = printed(&hostfacts(&[]));
     assert_eq!(
@@ -50,10 +51,22 @@ fn both_formats_say_the_same_kernel() {
 
 #[test]
 fn the_format_asked_for_last_is_the_one_printed() {
-    let json = printed(&hostfacts(&["--yaml", "--json"]));
+    let json = printed(&hostfacts(&["-o", "yaml", "--output", "json"]));
     assert!(json.starts_with('{'), "{json}");
-    let yaml = printed(&hostfacts(&["--json", "--yaml"]));
+    let yaml = printed(&hostfacts(&["-o", "json", "-o", "yaml"]));
     assert!(yaml.starts_with("kernel: "), "{yaml}");
+}
+
+#[test]
+fn a_format_it_does_not_have_is_refused_with_the_ones_it_has() {
+    let output = hostfacts(&["-o", "toml"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let complaint = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        complaint.contains("yaml") && complaint.contains("json"),
+        "{complaint}"
+    );
 }
 
 #[test]
@@ -84,7 +97,9 @@ fn it_says_how_it_is_used() {
     let output = hostfacts(&["--help"]);
     assert!(output.status.success());
     let help = printed(&output);
-    assert!(help.contains("--json") && help.contains("--yaml"), "{help}");
+    assert!(help.contains("-o, --output <FORMAT>"), "{help}");
+    assert!(help.contains("[default: yaml]"), "{help}");
+    assert!(help.contains("[possible values: yaml, json]"), "{help}");
     // What it's for, and what its exit status means.
     assert!(help.contains("Prints facts about this machine"), "{help}");
     for status in [

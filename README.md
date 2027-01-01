@@ -27,8 +27,8 @@ os:
     full: "24.04"
 ```
 
-`--json` prints them as JSON. If both `--yaml` and `--json` are given, the last
-one counts.
+`-o json`, or `--output json`, prints them as JSON. If a format is given more
+than once, the last one counts.
 
 Text is quoted wherever it could be taken for a number, such as `"24.04"`. A
 reader of the older YAML 1.1, such as Ruby's, takes a few more shapes for
