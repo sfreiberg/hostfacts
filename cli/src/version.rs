@@ -3,8 +3,8 @@
 
 use serde::Serialize;
 
-/// What the build notes for something it couldn't find out, such as the commit
-/// when the source was copied without its history.
+/// What the build can note in place of something it couldn't find out, such as
+/// the commit when the source was copied without its history.
 const NOT_FOUND: &str = "VERGEN_IDEMPOTENT_OUTPUT";
 
 /// The build of the command that's running.
@@ -26,16 +26,17 @@ impl BuildInfo {
     pub(crate) fn current() -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION"),
-            commit: found(env!("VERGEN_GIT_SHA")),
-            rustc: found(env!("VERGEN_RUSTC_SEMVER")),
-            built: found(env!("VERGEN_BUILD_TIMESTAMP")).map(to_the_second),
+            commit: found(option_env!("VERGEN_GIT_SHA")),
+            rustc: found(option_env!("VERGEN_RUSTC_SEMVER")),
+            built: found(option_env!("VERGEN_BUILD_TIMESTAMP")).map(to_the_second),
         }
     }
 }
 
-/// What the build noted, unless it noted that it couldn't find it out.
-fn found(noted: &'static str) -> Option<&'static str> {
-    (noted != NOT_FOUND && !noted.is_empty()).then_some(noted)
+/// What the build noted. For something it couldn't find out, it notes nothing
+/// at all, as where there's no `git` to ask, or notes that it couldn't.
+fn found(noted: Option<&'static str>) -> Option<&'static str> {
+    noted.filter(|noted| *noted != NOT_FOUND && !noted.is_empty())
 }
 
 /// A moment without its fraction of a second, which nobody wants of a build:
@@ -53,9 +54,10 @@ mod tests {
 
     #[test]
     fn what_the_build_could_not_find_out_is_left_out() {
-        assert_eq!(found("1.96.0"), Some("1.96.0"));
-        assert_eq!(found(NOT_FOUND), None);
-        assert_eq!(found(""), None);
+        assert_eq!(found(Some("1.96.0")), Some("1.96.0"));
+        assert_eq!(found(Some(NOT_FOUND)), None);
+        assert_eq!(found(Some("")), None);
+        assert_eq!(found(None), None);
     }
 
     #[test]
