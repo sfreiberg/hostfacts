@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable && rustup default stable && rustup component add rustfmt
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
 
   test:
     name: Clippy and tests on ${{ matrix.name }}
@@ -44,9 +44,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable && rustup default stable && rustup component add clippy
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       # The tests run even if clippy found something, so one doesn't hide the other.
-      - run: cargo test
+      - run: cargo test --workspace
         if: ${{ !cancelled() }}
 
   # The BSDs' own code is checked from Linux, with the same clippy as the rest.
@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable && rustup default stable && rustup component add clippy
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+      - run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
 
   # GitHub has no runners for the BSDs, so each runs in a virtual machine on a
   # Linux one. The machine is kept once Rust is installed, so later runs start
@@ -81,7 +81,7 @@ jobs:
           copyback: false
           cache-after-prepare: true
           prepare: pkg install -y rust
-          run: cargo test
+          run: cargo test --workspace
 
   netbsd:
     name: Tests on NetBSD
@@ -95,4 +95,4 @@ jobs:
           copyback: false
           cache-after-prepare: true
           prepare: /usr/sbin/pkg_add rust
-          run: cargo test
+          run: cargo test --workspace

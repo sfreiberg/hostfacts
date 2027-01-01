@@ -8,6 +8,9 @@ description = "What a host is: its system, processors, memory, names, addresses 
 keywords = ["facts", "facter", "system", "inventory"]
 categories = ["os"]
 
+[workspace]
+members = ["cli"]
+
 [dependencies]
 # Asks the resolver for the host's fully qualified name, as `hostname -f` does.
 dns-lookup = "4"

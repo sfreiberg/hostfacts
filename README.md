@@ -8,9 +8,28 @@ names wherever they make sense.
 
 It's early days. Nothing is published yet, and fact names may still change.
 
-It's written for Linux, macOS, Windows, FreeBSD and NetBSD. So far it has only
-been run on macOS, Linux and Windows, and only the library exists. The
-command-line tool comes next.
+It's written for Linux, macOS, Windows, FreeBSD and NetBSD, and its tests run
+on all five.
+
+## Using the command-line tool
+
+```
+cargo run -p hostfacts-cli
+```
+
+prints every fact, each on a line under the fact it's part of:
+
+```
+kernel: Linux
+os
+  name: Ubuntu
+  family: Debian
+  release
+    full: 24.04
+```
+
+`--json` prints them as JSON, for a program to read. Picking out single facts
+and printing YAML come next.
 
 ## Using the library
 

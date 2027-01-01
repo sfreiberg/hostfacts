@@ -1,0 +1,16 @@
+[package]
+name = "hostfacts-cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Prints facts about the machine it runs on"
+repository = "https://github.com/sfreiberg/hostfacts"
+
+[[bin]]
+name = "hostfacts"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+hostfacts = { path = "..", version = "0.1.0" }
+serde_json = { version = "1.0.158", features = ["preserve_order"] }
