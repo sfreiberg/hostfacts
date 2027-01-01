@@ -135,7 +135,7 @@ groups.1.0          c
     #[test]
     fn names_are_measured_in_letters_whatever_script_they_are_in() {
         // An interface can be named in any script. This name is five letters
-        // and thirteen bytes.
+        // and nine bytes.
         let printed = facts(&json!({ "接口": { "ip": "10.0.0.5" }, "kernel": "Linux" }));
         assert_eq!(printed, "接口.ip   10.0.0.5\nkernel  Linux\n");
     }

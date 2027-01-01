@@ -26,7 +26,10 @@ os.family        Debian
 os.release.full  24.04
 ```
 
-`--json` prints them as JSON, for a program to read. Picking out single facts
+`--json` prints them as JSON, for a program to read.
+
+It exits with 0 when every fact was gathered, and with 3 when some couldn't be
+and the rest were printed, saying which on standard error. Picking out single facts
 and printing YAML come next.
 
 ## Using the library
@@ -45,12 +48,6 @@ interface's facts are left out, and `facts.errors` says why.
 `gather()` asks the resolver for the host's fully qualified name, which can take
 up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
 `gather_with(Fqdn::Known(name))` takes a name you already have.
-
-To see everything for the machine you're on:
-
-```
-cargo run --example facts
-```
 
 ## Where it differs from facter
 

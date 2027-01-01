@@ -9,6 +9,8 @@ repository = "https://github.com/sfreiberg/hostfacts"
 [[bin]]
 name = "hostfacts"
 path = "src/main.rs"
+# The library has the same name, and its documentation is the one to keep.
+doc = false
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

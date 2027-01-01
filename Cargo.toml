@@ -10,6 +10,8 @@ categories = ["os"]
 
 [workspace]
 members = ["cli"]
+# So that `cargo test` here covers the command as well as the library.
+default-members = [".", "cli"]
 
 [dependencies]
 # Asks the resolver for the host's fully qualified name, as `hostname -f` does.

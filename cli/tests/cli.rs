@@ -61,6 +61,9 @@ fn it_says_how_it_is_used() {
     assert!(output.status.success());
     let help = printed(&output);
     assert!(help.contains("--json"), "{help}");
+    // What it's for, and what its exit status means.
+    assert!(help.contains("Prints facts about this machine"), "{help}");
+    assert!(help.contains("Exit status:"), "{help}");
     assert!(help.contains("Usage: hostfacts"), "{help}");
 }
 
