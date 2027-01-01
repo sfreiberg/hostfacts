@@ -1,0 +1,24 @@
+[package]
+name = "hostfacts-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Prints facts about the machine it runs on"
+
+[[bin]]
+name = "hostfacts"
+path = "src/main.rs"
+# The library has the same name, and its documentation is the one to keep.
+doc = false
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+hostfacts.workspace = true
+serde = "1.0.230"
+# Only what writes YAML. Reading it is for the tests.
+serde-saphyr = { version = "3.2.0", default-features = false, features = ["serialize"] }
+serde_json = "1.0.158"
+
+[dev-dependencies]
+serde-saphyr = { version = "3.2.0", default-features = false, features = ["serialize", "deserialize"] }

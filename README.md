@@ -8,9 +8,43 @@ names wherever they make sense.
 
 It's early days. Nothing is published yet, and fact names may still change.
 
-It's written for Linux, macOS, Windows, FreeBSD and NetBSD. So far it has only
-been run on macOS, Linux and Windows, and only the library exists. The
-command-line tool comes next.
+It's written for Linux, macOS, Windows, FreeBSD and NetBSD.
+
+## Using the command-line tool
+
+```
+cargo run -p hostfacts-cli
+```
+
+prints every fact as YAML:
+
+```yaml
+kernel: Linux
+os:
+  name: Ubuntu
+  family: Debian
+  release:
+    full: "24.04"
+```
+
+`-o json`, or `--output json`, prints them as JSON. If a format is given more
+than once, the last one counts.
+
+Text is quoted wherever it could be taken for a number, such as `"24.04"`. A
+reader of the older YAML 1.1, such as Ruby's, takes a few more shapes for
+numbers, `1,000` and `02:00` among them. No fact has those shapes today, but an
+interface or a service could be named so. JSON has no such doubt.
+
+Its exit status says how it went:
+
+| Status | Meaning |
+|---|---|
+| 0 | Every fact was gathered and printed. |
+| 1 | No facts could be gathered. |
+| 2 | The arguments made no sense. |
+| 3 | Some facts couldn't be gathered, and the rest were printed. |
+| 4 | The facts were gathered but couldn't be written out. |
+| 141 | Whatever was reading the facts stopped before the end. |
 
 ## Using the library
 
@@ -28,12 +62,6 @@ interface's facts are left out, and `facts.errors` says why.
 `gather()` asks the resolver for the host's fully qualified name, which can take
 up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
 `gather_with(Fqdn::Known(name))` takes a name you already have.
-
-To see everything for the machine you're on:
-
-```
-cargo run --example facts
-```
 
 ## Where it differs from facter
 

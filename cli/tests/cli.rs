@@ -1,0 +1,133 @@
+//! Runs the program as someone at a shell would.
+
+use std::process::{Command, Output};
+
+fn hostfacts(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hostfacts"))
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+fn printed(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+#[test]
+fn the_facts_are_printed_as_yaml_unless_something_else_is_asked_for() {
+    for arguments in [&[][..], &["-o", "yaml"], &["--output", "yaml"]] {
+        let output = hostfacts(arguments);
+        assert!(output.status.success());
+        let printed = printed(&output);
+        // The kernel comes first, as it does among the facts.
+        let first = printed.lines().next().unwrap();
+        assert!(first.starts_with("kernel: "), "{first}");
+        assert!(printed.lines().any(|line| line == "os:"), "{printed}");
+        assert!(printed.ends_with('\n'));
+    }
+}
+
+#[test]
+fn the_facts_are_printed_as_json_when_asked() {
+    let output = hostfacts(&["-o", "json"]);
+    assert!(output.status.success());
+    let facts: serde_json::Value = serde_json::from_str(&printed(&output)).unwrap();
+    assert!(facts["kernel"].is_string());
+    assert!(facts["processors"]["count"].is_u64());
+    assert!(facts["networking"].is_object());
+}
+
+#[test]
+fn both_formats_say_the_same_kernel() {
+    let facts: serde_json::Value =
+        serde_json::from_str(&printed(&hostfacts(&["-o", "json"]))).unwrap();
+    let kernel = facts["kernel"].as_str().unwrap();
+    let yaml = printed(&hostfacts(&[]));
+    assert_eq!(
+        yaml.lines().next(),
+        Some(format!("kernel: {kernel}").as_str())
+    );
+}
+
+#[test]
+fn the_format_asked_for_last_is_the_one_printed() {
+    let json = printed(&hostfacts(&["-o", "yaml", "--output", "json"]));
+    assert!(json.starts_with('{'), "{json}");
+    let yaml = printed(&hostfacts(&["-o", "json", "-o", "yaml"]));
+    assert!(yaml.starts_with("kernel: "), "{yaml}");
+}
+
+#[test]
+fn a_format_it_does_not_have_is_refused_with_the_ones_it_has() {
+    let output = hostfacts(&["-o", "toml"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let complaint = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        complaint.contains("yaml") && complaint.contains("json"),
+        "{complaint}"
+    );
+}
+
+#[test]
+fn a_reader_that_stops_early_is_no_complaint_but_is_not_success() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    // A pipe whose reading end is closed before the program starts, so there's
+    // never a moment when it could write.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut running = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = running.wait().unwrap();
+    let mut complaints = String::new();
+    let mut said = running.stderr.take().unwrap();
+    said.read_to_string(&mut complaints).unwrap();
+
+    assert_eq!(status.code(), Some(141));
+    assert_eq!(complaints, "");
+}
+
+#[test]
+fn it_says_how_it_is_used() {
+    let output = hostfacts(&["--help"]);
+    assert!(output.status.success());
+    let help = printed(&output);
+    assert!(help.contains("-o, --output <FORMAT>"), "{help}");
+    assert!(help.contains("[default: yaml]"), "{help}");
+    assert!(help.contains("[possible values: yaml, json]"), "{help}");
+    // What it's for, and what its exit status means.
+    assert!(help.contains("Prints facts about this machine"), "{help}");
+    for status in [
+        "  0  every fact",
+        "  2  the arguments",
+        "  3  some facts",
+        "141  whatever",
+    ] {
+        assert!(help.contains(status), "{status} in {help}");
+    }
+    assert!(help.contains("Usage: hostfacts"), "{help}");
+}
+
+#[test]
+fn it_says_its_version() {
+    let output = hostfacts(&["--version"]);
+    assert!(output.status.success());
+    assert_eq!(
+        printed(&output).trim(),
+        format!("hostfacts {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn an_argument_it_does_not_know_is_refused() {
+    let output = hostfacts(&["--no-such-argument"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let complaint = String::from_utf8_lossy(&output.stderr);
+    assert!(complaint.contains("--no-such-argument"), "{complaint}");
+}
