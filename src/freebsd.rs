@@ -5,13 +5,16 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
-use crate::Processors;
 use crate::bsd_mounts::bit;
 use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
+use crate::sysctl::text;
+use crate::sysctl_number::number;
 use crate::unix::Topology;
+use crate::virtualization::PHYSICAL;
+use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
@@ -58,12 +61,39 @@ pub(crate) fn os() -> Os {
 /// The kernel says how many threads each core has. It only says how many
 /// processors are fitted as it starts, so that and the cores of each are left out.
 pub(crate) fn processors(system: &System) -> Processors {
-    let threads = crate::sysctl::number(c"kern.smp.threads_per_core");
+    let threads = number(c"kern.smp.threads_per_core");
     let topology = Topology {
         threads: threads.filter(|threads| *threads > 0),
         ..Topology::default()
     };
     crate::unix::processors(system, topology)
+}
+
+/// The kind of machine this is, which the kernel says: whether it's in a
+/// jail, and what it's a guest of.
+pub(crate) fn virtualization(_dmi: &Dmi) -> String {
+    let jailed = number(c"security.jail.jailed").is_some_and(|jailed| jailed != 0);
+    let guest = text(c"kern.vm_guest");
+    // Xen's first domain has the device its others are run through.
+    let runs_xen = std::path::Path::new("/dev/xen/evtchn").exists();
+    kind(jailed, guest.as_deref(), runs_xen)
+}
+
+/// The kind of machine the kernel describes, named as facter names it. A kind
+/// facter has no other name for keeps the kernel's, such as `bhyve`.
+fn kind(jailed: bool, guest: Option<&str>, runs_xen: bool) -> String {
+    if jailed {
+        return "jail".to_string();
+    }
+    let named = match guest {
+        Some("hv") => "hyperv",
+        Some("vbox") => "virtualbox",
+        Some("xen") => "xenu",
+        None | Some("none") if runs_xen => "xen0",
+        None | Some("none") => PHYSICAL,
+        Some(other) => other,
+    };
+    named.to_string()
 }
 
 /// The interface the system would leave by to reach an address.
@@ -89,6 +119,23 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    #[test]
+    fn the_kind_of_machine_is_named_as_facter_names_it() {
+        assert_eq!(kind(false, Some("none"), false), PHYSICAL);
+        assert_eq!(kind(false, None, false), PHYSICAL);
+        assert_eq!(kind(false, Some("hv"), false), "hyperv");
+        assert_eq!(kind(false, Some("vbox"), false), "virtualbox");
+        assert_eq!(kind(false, Some("xen"), true), "xenu");
+        assert_eq!(kind(false, Some("none"), true), "xen0");
+        // The kernel's own name, where facter has no other.
+        assert_eq!(kind(false, Some("kvm"), false), "kvm");
+        assert_eq!(kind(false, Some("bhyve"), false), "bhyve");
+        assert_eq!(kind(false, Some("generic"), false), "generic");
+        // A jail is a jail, whatever the machine it's on.
+        assert_eq!(kind(true, Some("kvm"), false), "jail");
+        assert_eq!(kind(true, Some("none"), false), "jail");
+    }
 
     #[test]
     fn the_kernel_says_which_interface_leads_to_the_host_itself() {

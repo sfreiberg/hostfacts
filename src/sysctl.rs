@@ -38,14 +38,12 @@ pub(crate) fn bytes(name: &CStr) -> Option<Vec<u8>> {
     Some(value)
 }
 
-pub(crate) fn number(name: &CStr) -> Option<usize> {
+/// Text the kernel keeps under a name.
+pub(crate) fn text(name: &CStr) -> Option<String> {
     let value = bytes(name)?;
-    let number = match value.len() {
-        4 => i64::from(i32::from_ne_bytes(value.try_into().ok()?)),
-        8 => i64::from_ne_bytes(value.try_into().ok()?),
-        _ => return None,
-    };
-    usize::try_from(number).ok()
+    let text = String::from_utf8(value).ok()?;
+    let text = text.trim_end_matches('\0').trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 #[cfg(test)]
@@ -54,8 +52,8 @@ mod tests {
 
     #[test]
     fn the_kernel_answers_by_name() {
-        assert!(number(c"hw.ncpu").unwrap() >= 1);
         assert!(!bytes(c"kern.ostype").unwrap().is_empty());
-        assert_eq!(number(c"no.such.name"), None);
+        assert!(!text(c"kern.ostype").unwrap().ends_with('\0'));
+        assert_eq!(text(c"no.such.name"), None);
     }
 }

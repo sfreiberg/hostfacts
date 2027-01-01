@@ -1,10 +1,12 @@
 //! What a host is, as opposed to what it's doing: its system, processors, memory,
-//! names, addresses, hardware and what it has mounted. The facts are named as facter names them, except
-//! where [`Facts`] says otherwise.
+//! names, addresses, hardware, what it has mounted and whether it's a virtual
+//! machine. The facts are named as facter names them, except where [`Facts`] says
+//! otherwise.
 
 mod mountpoints;
 mod networking;
 mod os;
+mod virtualization;
 
 #[cfg(not(any(
     target_os = "linux",
@@ -40,8 +42,10 @@ mod netbsd;
 mod privacy_addresses;
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
 mod route_socket;
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
 mod sysctl;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod sysctl_number;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -98,6 +102,9 @@ impl std::error::Error for Error {}
 /// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
 /// - Memory is in bytes only.
 /// - `services` lists what's installed, which facter has no fact for.
+/// - `virtual` is told from what the kernel shows, and `virt-what`, `lspci`
+///   and `vmware` aren't run, so it has none of the kinds only they tell. A
+///   virtual Mac of a kind facter doesn't know is `generic`, not `physical`.
 /// - In `mountpoints`, a filesystem on Linux that doesn't say how full it is
 ///   within a second is given as holding nothing, and isn't waited for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -119,6 +126,13 @@ pub struct Facts {
     pub networking: Networking,
     /// Virtual hosts and missing rights leave some of these out.
     pub dmi: Dmi,
+    /// Whether the host runs inside another, as a virtual machine or a
+    /// container.
+    pub is_virtual: bool,
+    /// What kind of machine it is: `physical`, or what it runs in, such as
+    /// `kvm`, `vmware`, `hyperv` or `docker`.
+    #[serde(rename = "virtual")]
+    pub virtualization: String,
     /// Every filesystem that's mounted, by the path it's mounted at. Left out
     /// if they couldn't be listed, which `errors` then says, and on Windows,
     /// whose volumes aren't read yet.
@@ -261,6 +275,8 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         }
         None => None,
     };
+    let dmi = dmi();
+    let virtualization = platform::virtualization(&dmi);
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
 
@@ -283,7 +299,9 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             &routing,
             platform::dhcp_servers(),
         ),
-        dmi: dmi(),
+        dmi,
+        is_virtual: virtualization::is_virtual(&virtualization),
+        virtualization,
         mountpoints,
         filesystems: mounts.filesystems,
         services: platform::services(),
@@ -396,6 +414,13 @@ mod tests {
         assert!(facts["memory"]["system"]["total_bytes"].is_u64());
         assert_eq!(facts["networking"]["fqdn"], "web-1.example.com");
         assert!(facts["dmi"]["product"].is_object());
+        assert!(facts["is_virtual"].is_boolean());
+        assert!(facts["virtual"].is_string(), "{facts}");
+        assert_eq!(
+            facts["is_virtual"] == true,
+            facts["virtual"] != "physical",
+            "{facts}"
+        );
     }
 
     #[test]

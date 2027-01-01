@@ -5,13 +5,15 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
-use crate::Processors;
 use crate::bsd_mounts::{self, Listed as ListedMount, bit, text};
 use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
+use crate::sysctl;
 use crate::unix::{Topology, unsigned};
+use crate::virtualization::PHYSICAL;
+use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
@@ -81,6 +83,29 @@ pub(crate) fn processors(system: &System) -> Processors {
     crate::unix::processors(system, Topology::default())
 }
 
+/// The kind of machine this is. The kernel says what it's a guest of on the
+/// processors it can tell with, and elsewhere it's taken for a physical one.
+pub(crate) fn virtualization(_dmi: &Dmi) -> String {
+    kind(sysctl::text(c"machdep.hypervisor").as_deref()).to_string()
+}
+
+/// What the kernel calls a hypervisor, named as facter names it. facter
+/// doesn't run on NetBSD, so these are its names from other systems.
+fn kind(hypervisor: Option<&str>) -> &'static str {
+    match hypervisor {
+        None | Some("none") => PHYSICAL,
+        Some("KVM") => "kvm",
+        Some("VMware") => "vmware",
+        Some("VirtualBox") => "virtualbox",
+        Some("Hyper-V") => "hyperv",
+        Some("XenPV" | "XenPVH") => "xenu",
+        Some("XenHVM" | "XenPVHVM") => "xenhvm",
+        Some("NVMM") => "nvmm",
+        // One the kernel can't put a name to, or that's new since this was.
+        Some(_) => "generic",
+    }
+}
+
 /// The interface the system would leave by to reach an address.
 pub(crate) fn route_interface(target: IpAddr) -> Option<String> {
     // Nine numbers, padded to eight bytes, then ten of eight bytes about the
@@ -104,6 +129,22 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    #[test]
+    fn the_kind_of_machine_is_named_as_facter_names_it() {
+        assert_eq!(kind(Some("none")), PHYSICAL);
+        // A processor the kernel can't tell with.
+        assert_eq!(kind(None), PHYSICAL);
+        assert_eq!(kind(Some("KVM")), "kvm");
+        assert_eq!(kind(Some("VMware")), "vmware");
+        assert_eq!(kind(Some("VirtualBox")), "virtualbox");
+        assert_eq!(kind(Some("Hyper-V")), "hyperv");
+        assert_eq!(kind(Some("XenPV")), "xenu");
+        assert_eq!(kind(Some("XenPVHVM")), "xenhvm");
+        assert_eq!(kind(Some("NVMM")), "nvmm");
+        assert_eq!(kind(Some("generic")), "generic");
+        assert_eq!(kind(Some("GenPVH")), "generic");
+    }
 
     #[test]
     fn the_kernel_says_which_interface_leads_to_the_host_itself() {

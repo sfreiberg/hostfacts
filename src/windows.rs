@@ -1,6 +1,7 @@
 //! Windows, which records most of this about itself in the registry.
 
 mod interfaces;
+mod virtualization;
 
 use std::ptr;
 
@@ -16,6 +17,7 @@ use crate::os::{self, Os, Release, Windows};
 use crate::{Processors, said};
 
 pub(crate) use interfaces::{dhcp_servers, privacy_addresses, route_interface};
+pub(crate) use virtualization::virtualization;
 
 pub(crate) const KERNEL: &str = "windows";
 

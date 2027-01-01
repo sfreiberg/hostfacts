@@ -1,8 +1,8 @@
 # hostfacts
 
 hostfacts reports facts about the machine it runs on: the operating system,
-processors, memory, hostname, network addresses, hardware and mounted
-filesystems. It's a Rust
+processors, memory, hostname, network addresses, hardware, mounted
+filesystems and whether it's a virtual machine. It's a Rust
 library with a command-line tool on top, along the lines of Puppet's
 [facter](https://github.com/puppetlabs/facter), and it uses facter's fact
 names wherever they make sense.
@@ -123,9 +123,9 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
 - Almost nothing is run to find a fact. Where facter runs `lscpu`,
   `lsb_release` or `dhcpcd`, hostfacts reads the files those read, so
   `os.distro` comes from `os-release` and a DHCP server from the client's
-  leases. The one exception is a Mac's DHCP server: only root can read its
+  leases. One exception is a Mac's DHCP server: only root can read its
   leases, so `ipconfig` is asked, as facter asks it, and given two seconds to
-  answer.
+  answer. The other is a virtual Mac of a kind its model doesn't say, below.
 - A DHCP server is only reported for an address the interface still has, so a
   lease left behind by an earlier setup names none. On Linux it's found for
   systemd-networkd, `dhclient`, `dhcpcd` and older versions of NetworkManager.
@@ -144,6 +144,20 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   when it has another that reaches as far, as those are replaced about daily.
   facter takes the first of each. Every address is still listed under
   `bindings` and `bindings6`. NetBSD's privacy addresses aren't told apart yet.
+- `virtual` and `is_virtual` are told from what the kernel shows: its own
+  files on Linux, a `sysctl` on a Mac, FreeBSD and NetBSD, and the maker and
+  model on Windows. facter also runs `virt-what`, `vmware` and `lspci` where
+  they're installed, which aren't run here. The devices `lspci` would list are
+  read from `/sys` in their place, and the few kinds only `virt-what` tells,
+  such as `zlinux`, are never reported.
+- A virtual machine whose kind nothing says is `generic`, which is FreeBSD's
+  word for one. That's what a virtual Mac on Apple's own hypervisor is, where
+  facter has `physical` and `is_virtual: false`. A Mac on VMware or Parallels
+  is known by its model. Only a virtual Mac whose model doesn't say is
+  described by `system_profiler`, which gets five seconds.
+- On FreeBSD, VirtualBox is `virtualbox` as it is elsewhere, where facter has
+  the kernel's `vbox`. NetBSD's kinds are given facter's names from other
+  systems, as facter doesn't run there.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 - In `mountpoints`, a filesystem on Linux gets a second to say how full it
