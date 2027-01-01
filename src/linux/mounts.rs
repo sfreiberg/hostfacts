@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::Mountpoint;
-use crate::linux::space::Spaces;
+use crate::linux::space::{LIMIT, Spaces};
 use crate::mount_rules::unlisted;
 use crate::mountpoints::{Listing, Mounts};
 
@@ -24,14 +24,15 @@ fn mountpoints() -> Listing {
     let table = std::fs::read("/proc/self/mounts").map_err(|error| error.to_string());
     Some(table.map(|table| {
         // A name that isn't text still leaves the others readable.
-        listed(&String::from_utf8_lossy(&table), root_device().as_deref())
+        let table = String::from_utf8_lossy(&table);
+        listed(&table, root_device().as_deref(), Spaces::within(LIMIT))
     }))
 }
 
 /// The mounts to list, by path, from the kernel's list of them. `root` is the
-/// device the kernel was started from, if it was told one.
-fn listed(table: &str, root: Option<&str>) -> BTreeMap<String, Mountpoint> {
-    let mut spaces = Spaces::new();
+/// device the kernel was started from, if it was told one, and `spaces` is
+/// how each is asked how full it is.
+fn listed(table: &str, root: Option<&str>, mut spaces: Spaces) -> BTreeMap<String, Mountpoint> {
     let mounted = table
         .lines()
         .filter_map(|line| mounted(line, root, &mut spaces));
@@ -125,10 +126,16 @@ fn on_disks(known: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Asks how full each filesystem is and gives it as long as it needs to
+    /// say, however busy this host is.
+    fn patient() -> Spaces {
+        Spaces::within(std::time::Duration::from_secs(60))
+    }
+
     /// One line of the kernel's list as a mount, asking this host how full
     /// what's at its path is.
     fn read(line: &str, root: Option<&str>) -> Option<(String, Mountpoint)> {
-        mounted(line, root, &mut Spaces::new())
+        mounted(line, root, &mut patient())
     }
 
     #[test]
@@ -177,7 +184,7 @@ mod tests {
     #[test]
     fn a_mount_over_another_is_the_one_listed() {
         let table = "/dev/sda2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sdb1 / xfs ro 0 0\n";
-        let listed = listed(table, None);
+        let listed = listed(table, None, patient());
         assert_eq!(listed.len(), 1);
         assert_eq!(listed["/"].device, "/dev/sdb1");
         assert_eq!(listed["/"].filesystem, "xfs");

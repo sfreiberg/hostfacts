@@ -5,14 +5,17 @@ use std::mem::MaybeUninit;
 use std::time::Duration;
 
 use crate::Space;
-use crate::linux::limited::Asker;
+use crate::linux::limited::{Asked, Asker};
 use crate::mount_rules::how_full;
 use crate::unix::unsigned;
 
 /// How long a filesystem gets to say how full it is. A share's answer comes
 /// from its server, and one for a mount beneath a share by way of it, and a
 /// server that's gone never answers.
-const LIMIT: Duration = Duration::from_secs(1);
+pub(crate) const LIMIT: Duration = Duration::from_secs(1);
+
+/// The filesystems being asked just now, by anyone in the program.
+static ASKED: Asked<Space> = Asked::new();
 
 /// Asks how full the filesystem mounted at each path is.
 pub(crate) struct Spaces {
@@ -20,9 +23,10 @@ pub(crate) struct Spaces {
 }
 
 impl Spaces {
-    pub(crate) fn new() -> Self {
+    /// Gives each filesystem so long to say.
+    pub(crate) fn within(limit: Duration) -> Self {
         Self {
-            asker: Asker::new(space_at, LIMIT),
+            asker: Asker::new(space_at, limit, &ASKED),
         }
     }
 
@@ -65,9 +69,12 @@ fn described(path: &str) -> Option<libc::statvfs64> {
 mod tests {
     use super::*;
 
+    /// Long enough for a filesystem on this host to say, however busy it is.
+    const LONG: Duration = Duration::from_secs(60);
+
     #[test]
     fn the_root_says_how_full_it_is() {
-        let space = Spaces::new().at("/");
+        let space = Spaces::within(LONG).at("/");
         assert!(space.size_bytes > 0);
         assert!(space.used_bytes <= space.size_bytes);
         assert!(space.available_bytes <= space.size_bytes);
@@ -76,7 +83,7 @@ mod tests {
 
     #[test]
     fn a_path_with_nothing_mounted_at_it_holds_nothing() {
-        let space = Spaces::new().at("/nowhere/at/all");
+        let space = Spaces::within(LONG).at("/nowhere/at/all");
         assert_eq!(space.size_bytes, 0);
         assert_eq!(space.size, "0 bytes");
         assert_eq!(space.capacity, "100%");
