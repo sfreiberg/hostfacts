@@ -42,12 +42,13 @@ cargo run --example facts
 - FreeBSD reports `processors.threads`, which facter doesn't. Its kernel doesn't
   say how many sockets there are, so `physicalcount` and `cores` are left out,
   and NetBSD reports none of the three.
-- Nothing is run to find a fact. Where facter runs `lscpu` or `lsb_release`,
-  hostfacts reads the files those read, so `os.distro` comes from `os-release`.
+- Almost nothing is run to find a fact. Where facter runs `lscpu`,
+  `lsb_release`, `route` or `dhcpcd`, hostfacts reads the files those read, so
+  `os.distro` comes from `os-release` and a DHCP server from the client's
+  leases. The one exception is a Mac's DHCP server: only root can read its
+  leases, so `ipconfig` is asked, as facter asks it.
 - An interface's addresses are listed in order, so two runs agree. facter
   lists them as the system does.
-- `networking.dhcp` is left out, as finding the DHCP server means running a
-  program or reading a client's own lease files.
 - The primary interface is the one the system would send from to reach another
   network, which it works out from its routes. facter reads the default route.
 - Sizes are given in bytes only.

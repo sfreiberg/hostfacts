@@ -1,5 +1,8 @@
 //! macOS, which facter knows by its kernel, Darwin.
 
+use std::net::Ipv4Addr;
+use std::process::Command;
+
 use sysinfo::System;
 
 use crate::Processors;
@@ -26,6 +29,16 @@ pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
         }),
         windows: None,
     }
+}
+
+/// The DHCP server an interface's address came from. Only root can read the
+/// leases, so `ipconfig` is asked, as facter asks it.
+pub(crate) fn dhcp_server(interface: &str, _addresses: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+    let asked = Command::new("/usr/sbin/ipconfig")
+        .args(["getoption", interface, "server_identifier"])
+        .output()
+        .ok()?;
+    String::from_utf8(asked.stdout).ok()?.trim().parse().ok()
 }
 
 /// The processor's own architecture. A program built for Intel runs on Apple's
@@ -137,5 +150,11 @@ mod tests {
         } else {
             assert_eq!(architecture(), "x86_64");
         }
+    }
+
+    #[test]
+    fn an_interface_with_no_lease_has_no_dhcp_server() {
+        assert_eq!(dhcp_server("lo0", &[]), None);
+        assert_eq!(dhcp_server("no-such-interface", &[]), None);
     }
 }

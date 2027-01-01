@@ -1,5 +1,6 @@
 //! Windows, which records most of this about itself in the registry.
 
+use std::net::Ipv4Addr;
 use std::ptr;
 
 use sysinfo::System;
@@ -230,6 +231,40 @@ fn counted(mut records: &[u8]) -> usize {
     count
 }
 
+/// The DHCP server an interface's address came from. Windows records each lease
+/// under the interface's own ID, with the address it was given, which is how the
+/// interface is told.
+pub(crate) fn dhcp_server(_interface: &str, addresses: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+    let interfaces = LOCAL_MACHINE
+        .open(r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces")
+        .ok()?;
+    interfaces.keys().ok()?.find_map(|id| {
+        let recorded = interfaces.open(id).ok()?;
+        let text = |name: &str| recorded.get_string(name).ok();
+        let enabled = recorded.get_u32("EnableDHCP").ok()? != 0;
+        leased_from(
+            enabled,
+            text("DhcpIPAddress")?.as_str(),
+            text("DhcpServer")?.as_str(),
+            addresses,
+        )
+    })
+}
+
+/// The server of a lease, if it's turned on and is for one of these addresses.
+/// A lease that was never given names a server that's no host's address.
+fn leased_from(
+    enabled: bool,
+    given: &str,
+    server: &str,
+    addresses: &[Ipv4Addr],
+) -> Option<Ipv4Addr> {
+    let given: Ipv4Addr = given.trim().parse().ok()?;
+    let server: Ipv4Addr = server.trim().parse().ok()?;
+    let real = !server.is_broadcast() && !server.is_unspecified();
+    (enabled && real && addresses.contains(&given)).then_some(server)
+}
+
 /// The services Windows has installed. Drivers are left out.
 pub(crate) fn services() -> Option<Vec<String>> {
     let services = LOCAL_MACHINE
@@ -384,6 +419,21 @@ mod tests {
         assert_eq!(counted(&[]), 0);
         // One that says it's longer than what's there ends the count.
         assert_eq!(counted(&two[..60]), 1);
+    }
+
+    #[test]
+    fn a_lease_names_its_server_to_the_interface_with_its_address() {
+        let here = [Ipv4Addr::new(10, 0, 0, 5)];
+        let server = Some(Ipv4Addr::new(10, 0, 0, 1));
+        assert_eq!(leased_from(true, "10.0.0.5", "10.0.0.1", &here), server);
+        // Another interface's lease, one that's turned off, and one never given.
+        assert_eq!(leased_from(true, "10.0.9.9", "10.0.0.1", &here), None);
+        assert_eq!(leased_from(false, "10.0.0.5", "10.0.0.1", &here), None);
+        assert_eq!(
+            leased_from(true, "10.0.0.5", "255.255.255.255", &here),
+            None
+        );
+        assert_eq!(leased_from(true, "", "10.0.0.1", &here), None);
     }
 
     #[test]

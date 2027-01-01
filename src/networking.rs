@@ -48,6 +48,9 @@ pub struct Interface {
 /// itself.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct KnownBy {
+    /// The DHCP server its address came from, if one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dhcp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,13 +125,16 @@ pub(crate) struct Listed<'a> {
     pub(crate) networks: &'a [IpNetwork],
 }
 
+/// `dhcp_server` finds the DHCP server an interface's addresses came from, which
+/// each system keeps somewhere of its own.
 pub(crate) fn gather(
     interfaces: Option<Vec<Listed<'_>>>,
     hostname: Option<&str>,
     canonical: Option<&str>,
+    dhcp_server: impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr>,
 ) -> Networking {
     let (hostname, fqdn, domain) = names(hostname, canonical);
-    let interfaces = interfaces.map(described);
+    let interfaces = interfaces.map(|interfaces| described(interfaces, &dhcp_server));
     let primary = interfaces.as_ref().and_then(|interfaces| {
         // Documentation addresses, which are routed like any other and never
         // answer. Nothing is sent to them.
@@ -221,10 +227,27 @@ fn primary(interfaces: &BTreeMap<String, Interface>, routes: &[Option<IpAddr>]) 
 }
 
 /// Every interface with its addresses, and the one of each kind it's known by.
-fn described(interfaces: Vec<Listed<'_>>) -> BTreeMap<String, Interface> {
+fn described(
+    interfaces: Vec<Listed<'_>>,
+    dhcp_server: &impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr>,
+) -> BTreeMap<String, Interface> {
     let described = interfaces.into_iter().map(|listed| {
         let mut version_four = Vec::new();
         let mut version_six = Vec::new();
+        // Loopback's addresses are never handed out, so nothing is asked of them.
+        let given: Vec<Ipv4Addr> = listed
+            .networks
+            .iter()
+            .filter_map(|network| match network.addr {
+                IpAddr::V4(address) if !address.is_loopback() => Some(address),
+                _ => None,
+            })
+            .collect();
+        let dhcp = if given.is_empty() {
+            None
+        } else {
+            dhcp_server(&listed.name, &given)
+        };
         // The system lists them in no order, and one that changed between runs
         // would look like a change to the host.
         let mut networks: Vec<&IpNetwork> = listed.networks.iter().collect();
@@ -239,6 +262,7 @@ fn described(interfaces: Vec<Listed<'_>>) -> BTreeMap<String, Interface> {
         let six = known_by(&version_six);
         let interface = Interface {
             known_by: KnownBy {
+                dhcp: dhcp.map(|server| server.to_string()),
                 ip: four.map(|binding| binding.address.clone()),
                 netmask: four.map(|binding| binding.netmask.clone()),
                 network: four.map(|binding| binding.network.clone()),
@@ -399,6 +423,11 @@ mod tests {
         }
     }
 
+    /// A host whose addresses were all set by hand.
+    fn no_dhcp(_interface: &str, _addresses: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+        None
+    }
+
     fn binding(address: &str, netmask: &str, network: &str, scope6: Option<&str>) -> Binding {
         Binding {
             address: address.to_string(),
@@ -415,7 +444,10 @@ mod tests {
             network("fe80::1/64"),
             network("2001:db8:1:2::5/64"),
         ];
-        let interfaces = described(vec![listed("eth0", Some("aa:bb:cc:dd:ee:ff"), &wired)]);
+        let interfaces = described(
+            vec![listed("eth0", Some("aa:bb:cc:dd:ee:ff"), &wired)],
+            &no_dhcp,
+        );
         let eth0 = &interfaces["eth0"];
 
         assert_eq!(
@@ -454,7 +486,7 @@ mod tests {
     #[test]
     fn an_interface_with_only_near_addresses_is_known_by_its_first() {
         let loopback = [network("127.0.0.1/8"), network("::1/128")];
-        let interfaces = described(vec![listed("lo", None, &loopback)]);
+        let interfaces = described(vec![listed("lo", None, &loopback)], &no_dhcp);
         let lo = &interfaces["lo"];
 
         assert_eq!(lo.known_by.ip.as_deref(), Some("127.0.0.1"));
@@ -466,7 +498,10 @@ mod tests {
 
     #[test]
     fn an_interface_with_no_address_has_no_bindings() {
-        let interfaces = described(vec![listed("eth1", Some("aa:bb:cc:dd:ee:01"), &[])]);
+        let interfaces = described(
+            vec![listed("eth1", Some("aa:bb:cc:dd:ee:01"), &[])],
+            &no_dhcp,
+        );
         let eth1 = &interfaces["eth1"];
         assert_eq!((&eth1.bindings, &eth1.bindings6), (&None, &None));
         assert_eq!(eth1.known_by.ip, None);
@@ -510,11 +545,12 @@ mod tests {
         let loopback = [network("127.0.0.1/8")];
         let wired = [network("192.168.0.5/24"), network("2001:db8::5/64")];
         let tunnel = [network("10.8.0.2/24")];
-        described(vec![
+        let all = vec![
             listed("lo", None, &loopback),
             listed("eth0", None, &wired),
             listed("tun0", None, &tunnel),
-        ])
+        ];
+        described(all, &no_dhcp)
     }
 
     #[test]
@@ -546,7 +582,7 @@ mod tests {
         assert_eq!(primary(&interfaces, &elsewhere).as_deref(), Some("eth0"));
 
         let loopback = [network("127.0.0.1/8")];
-        let only_loopback = described(vec![listed("lo", None, &loopback)]);
+        let only_loopback = described(vec![listed("lo", None, &loopback)], &no_dhcp);
         assert_eq!(primary(&only_loopback, &[None, None]), None);
         assert_eq!(primary(&BTreeMap::new(), &[None, None]), None);
     }
@@ -555,7 +591,7 @@ mod tests {
     fn the_host_is_known_by_its_primary_interfaces_addresses() {
         let wired = [network("192.168.0.5/24")];
         let interfaces = vec![listed("eth0", Some("aa:bb:cc:dd:ee:ff"), &wired)];
-        let networking = gather(Some(interfaces), Some("web-1"), None);
+        let networking = gather(Some(interfaces), Some("web-1"), None, no_dhcp);
 
         // Whatever this host's own routes are, there's only one to choose.
         assert_eq!(networking.primary.as_deref(), Some("eth0"));
@@ -572,14 +608,14 @@ mod tests {
 
     #[test]
     fn a_host_whose_interfaces_could_not_be_listed_has_none() {
-        let networking = gather(None, Some("web-1"), None);
+        let networking = gather(None, Some("web-1"), None, no_dhcp);
         assert_eq!(networking.interfaces, None);
         assert_eq!(networking.primary, None);
         assert_eq!(networking.known_by, KnownBy::default());
         assert_eq!(networking.hostname.as_deref(), Some("web-1"));
 
         // One that has none says so.
-        let networking = gather(Some(Vec::new()), Some("web-1"), None);
+        let networking = gather(Some(Vec::new()), Some("web-1"), None, no_dhcp);
         assert_eq!(networking.interfaces, Some(BTreeMap::new()));
     }
 
@@ -590,6 +626,7 @@ mod tests {
             Some(vec![listed("eth0", None, &wired)]),
             Some("web-1"),
             None,
+            no_dhcp,
         );
         let written = serde_json::to_value(networking).unwrap();
 
@@ -602,5 +639,33 @@ mod tests {
         );
         assert!(written.get("known_by").is_none());
         assert!(written.get("ip6").is_none());
+    }
+
+    #[test]
+    fn an_interface_says_which_dhcp_server_its_address_came_from() {
+        let loopback = [network("127.0.0.1/8")];
+        let wired = [network("192.168.0.5/24"), network("2001:db8::5/64")];
+        let only_six = [network("2001:db8::6/64")];
+        let interfaces = vec![
+            listed("lo", None, &loopback),
+            listed("eth0", None, &wired),
+            listed("eth1", None, &only_six),
+        ];
+        // Asked of any interface, this one would answer.
+        let asked = |interface: &str, addresses: &[Ipv4Addr]| {
+            assert_eq!(interface, "eth0");
+            assert_eq!(addresses, [Ipv4Addr::new(192, 168, 0, 5)]);
+            Some(Ipv4Addr::new(192, 168, 0, 1))
+        };
+        let networking = gather(Some(interfaces), Some("web-1"), None, asked);
+
+        let interfaces = networking.interfaces.unwrap();
+        assert_eq!(
+            interfaces["eth0"].known_by.dhcp.as_deref(),
+            Some("192.168.0.1")
+        );
+        // Loopback and an interface with no IPv4 address aren't asked about.
+        assert_eq!(interfaces["lo"].known_by.dhcp, None);
+        assert_eq!(interfaces["eth1"].known_by.dhcp, None);
     }
 }

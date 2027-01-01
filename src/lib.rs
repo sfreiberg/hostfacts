@@ -17,6 +17,8 @@ compile_error!("hostfacts is written for Linux, macOS, Windows, FreeBSD and NetB
 // Each system answers in its own module, and all of them the same questions.
 #[cfg(target_os = "freebsd")]
 mod freebsd;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+mod leases;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -65,7 +67,6 @@ impl std::error::Error for Error {}
 ///
 /// Where this differs from facter:
 /// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
-/// - `networking.dhcp` is left out, as finding it means running a program.
 /// - Sizes are in bytes only.
 /// - `services` lists what's installed, which facter has no fact for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -227,7 +228,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
                 total_bytes: system.total_memory(),
             },
         },
-        networking: networking::gather(interfaces, hostname, canonical),
+        networking: networking::gather(interfaces, hostname, canonical, platform::dhcp_server),
         dmi: Dmi {
             manufacturer: product(sysinfo::Product::vendor_name()),
             product: Product {

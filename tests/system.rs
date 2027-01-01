@@ -197,6 +197,48 @@ mod linux {
     }
 
     #[test]
+    fn a_dhcp_server_is_an_address_on_the_interfaces_own_network() {
+        for (name, interface) in facts().networking.interfaces.unwrap() {
+            let Some(server) = interface.known_by.dhcp else {
+                continue;
+            };
+            let server: std::net::Ipv4Addr = server.parse().unwrap();
+            assert!(
+                !server.is_loopback() && !server.is_unspecified(),
+                "{server} for {name}"
+            );
+            // Only an interface with an address can have been given one.
+            assert!(interface.bindings.is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_interface_systemd_got_an_address_for_names_its_server() {
+        // systemd keeps a lease for each interface it configured, by its number.
+        let Ok(leases) = std::fs::read_dir("/run/systemd/netif/leases") else {
+            return;
+        };
+        let interfaces = facts().networking.interfaces.unwrap();
+        for lease in leases.filter_map(Result::ok) {
+            let number = lease.file_name().to_string_lossy().into_owned();
+            let Some(links) = said("ip", &["-o", "link", "show"]) else {
+                return;
+            };
+            // Such as `2: eth0: <BROADCAST,...`.
+            let start = format!("{number}: ");
+            let Some(link) = links.lines().find(|link| link.starts_with(&start)) else {
+                continue;
+            };
+            let name = link.split(": ").nth(1).unwrap().split('@').next().unwrap();
+            let kept = std::fs::read_to_string(lease.path()).unwrap();
+            let server = kept
+                .lines()
+                .find_map(|line| line.strip_prefix("SERVER_ADDRESS="));
+            assert_eq!(interfaces[name].known_by.dhcp.as_deref(), server, "{name}");
+        }
+    }
+
+    #[test]
     fn each_interface_has_the_addresses_ip_lists() {
         let Some(listed) = said("ip", &["-o", "addr", "show"]) else {
             return;
@@ -214,6 +256,33 @@ mod linux {
                 "{address} on {name}"
             );
         }
+    }
+}
+
+/// The systems whose `route` says which interface the default route leaves by.
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+mod route {
+    use super::*;
+
+    #[test]
+    fn the_primary_interface_has_the_default_route() {
+        // Such as `  interface: en0`. A host with no way out has no such route,
+        // and `route` fails.
+        let Ok(route) = Command::new("route")
+            .args(["-n", "get", "default"])
+            .output()
+        else {
+            return;
+        };
+        let route = String::from_utf8_lossy(&route.stdout).to_string();
+        let Some(line) = route
+            .lines()
+            .find(|line| line.trim_start().starts_with("interface:"))
+        else {
+            return;
+        };
+        let interface = line.split(':').nth(1).unwrap().trim();
+        assert_eq!(facts().networking.primary.as_deref(), Some(interface));
     }
 }
 
@@ -253,23 +322,18 @@ mod macos {
     }
 
     #[test]
-    fn the_primary_interface_has_the_default_route() {
-        // A host with no way out has no such route to compare with.
-        let Ok(route) = Command::new("route")
-            .args(["-n", "get", "default"])
-            .output()
-        else {
-            return;
-        };
-        let route = String::from_utf8_lossy(&route.stdout).to_string();
-        let Some(line) = route
-            .lines()
-            .find(|line| line.trim_start().starts_with("interface:"))
-        else {
-            return;
-        };
-        let interface = line.split(':').nth(1).unwrap().trim();
-        assert_eq!(facts().networking.primary.as_deref(), Some(interface));
+    fn each_interfaces_dhcp_server_is_what_ipconfig_says() {
+        for (name, interface) in facts().networking.interfaces.unwrap() {
+            let asked = Command::new("ipconfig")
+                .args(["getoption", &name, "server_identifier"])
+                .output()
+                .unwrap();
+            let server = String::from_utf8_lossy(&asked.stdout).trim().to_string();
+            let expected =
+                (!server.is_empty() && interface.known_by.ip.is_some()).then_some(server);
+            // Loopback is never asked about, and never has one.
+            assert_eq!(interface.known_by.dhcp, expected, "{name}");
+        }
     }
 
     #[test]
@@ -374,6 +438,74 @@ mod windows {
         services.sort();
         assert_eq!(services, expected);
         assert!(services.contains(&"eventlog".to_string()));
+    }
+
+    #[test]
+    fn the_primary_interface_is_the_one_windows_routes_by() {
+        // The interface and the address Windows would send from to reach another
+        // network, which is what the default route decides.
+        let route = powershell(
+            "$route = @(Find-NetRoute -RemoteIPAddress 192.0.2.1)[0]; \
+             $route.InterfaceAlias; $route.IPAddress",
+        );
+        let [interface, address] = route.as_slice() else {
+            // A host with no way out.
+            return;
+        };
+        let networking = facts().networking;
+        assert_eq!(networking.primary.unwrap().to_lowercase(), *interface);
+        assert_eq!(networking.known_by.ip.as_deref(), Some(address.as_str()));
+    }
+
+    #[test]
+    fn the_default_route_leaves_by_the_primary_interface() {
+        // The default route with the least to pay, counting the interface's own
+        // cost, as Windows chooses between them.
+        let routes = powershell(
+            "Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | \
+             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | \
+             Select-Object -First 1 -ExpandProperty InterfaceAlias",
+        );
+        let Some(interface) = routes.first().filter(|interface| !interface.is_empty()) else {
+            return;
+        };
+        assert_eq!(
+            facts().networking.primary.unwrap().to_lowercase(),
+            *interface
+        );
+    }
+
+    #[test]
+    fn a_dhcp_server_is_one_ipconfig_names() {
+        // Such as `   DHCP Server . . . . . . . . . . . : 10.0.0.1`.
+        let listed = said("ipconfig", &["/all"]).unwrap();
+        let servers: Vec<&str> = listed
+            .lines()
+            .filter(|line| line.trim_start().starts_with("DHCP Server"))
+            .filter_map(|line| line.rsplit(": ").next())
+            .map(str::trim)
+            .collect();
+        let interfaces = facts().networking.interfaces.unwrap();
+        let found: Vec<String> = interfaces
+            .into_values()
+            .filter_map(|interface| interface.known_by.dhcp)
+            .collect();
+        for server in &found {
+            assert!(
+                servers.contains(&server.as_str()),
+                "{server} in {servers:?}"
+            );
+        }
+        // Every server it names that speaks IPv4 is some interface's.
+        for server in servers
+            .iter()
+            .filter(|server| server.parse::<std::net::Ipv4Addr>().is_ok())
+        {
+            assert!(
+                found.iter().any(|known| known == server),
+                "{server} in {found:?}"
+            );
+        }
     }
 
     #[test]
