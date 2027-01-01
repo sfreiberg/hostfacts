@@ -15,6 +15,10 @@ default-members = [".", "cli"]
 
 # What the library and the command have in common, said once.
 [workspace.package]
+# A release is tagged with this and a `v`, and the tag is refused if they
+# differ. The library's entry under `workspace.dependencies` has to say the
+# same, or the command can't be built with it, and `cargo build` then notes
+# the new version in Cargo.lock, which is committed with them.
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
