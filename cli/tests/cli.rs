@@ -98,16 +98,16 @@ fn a_filter_picks_facts_out() {
         serde_json::from_str(&printed(&hostfacts(&["-o", "json"]))).unwrap();
     let kernel = facts["kernel"].as_str().unwrap();
 
-    let output = hostfacts(&[".kernel"]);
+    let output = hostfacts(&["-q", ".kernel"]);
     assert!(output.status.success());
     assert_eq!(printed(&output), format!("{kernel}\n"));
     // As JSON it's quoted, unless it's asked for as it is.
     assert_eq!(
-        printed(&hostfacts(&["-o", "json", ".kernel"])),
+        printed(&hostfacts(&["-o", "json", "--query", ".kernel"])),
         format!("\"{kernel}\"\n")
     );
     assert_eq!(
-        printed(&hostfacts(&["-o", "json", "-r", ".kernel"])),
+        printed(&hostfacts(&["-o", "json", "-r", "-q", ".kernel"])),
         format!("{kernel}\n")
     );
 
@@ -115,6 +115,7 @@ fn a_filter_picks_facts_out() {
     let several = printed(&hostfacts(&[
         "-o",
         "json",
+        "-q",
         ".kernel, (.processors.count > 0)",
     ]));
     assert_eq!(several, format!("\"{kernel}\"\ntrue\n"));
@@ -122,7 +123,7 @@ fn a_filter_picks_facts_out() {
 
 #[test]
 fn a_filter_that_makes_no_sense_is_refused_and_one_that_fails_says_so() {
-    let unreadable = hostfacts(&[".os |"]);
+    let unreadable = hostfacts(&["-q", ".os |"]);
     assert_eq!(unreadable.status.code(), Some(2));
     assert!(unreadable.stdout.is_empty());
     let complaint = String::from_utf8_lossy(&unreadable.stderr);
@@ -131,7 +132,7 @@ fn a_filter_that_makes_no_sense_is_refused_and_one_that_fails_says_so() {
         "{complaint}"
     );
 
-    let failed = hostfacts(&[".kernel | keys"]);
+    let failed = hostfacts(&["-q", ".kernel | keys"]);
     assert_eq!(failed.status.code(), Some(5));
     assert!(failed.stdout.is_empty());
     let complaint = String::from_utf8_lossy(&failed.stderr);
@@ -159,7 +160,7 @@ fn it_says_how_it_is_used() {
     }
     assert!(help.contains("Usage: hostfacts"), "{help}");
     assert!(
-        help.contains("[FILTER]") && help.contains("--raw-output"),
+        help.contains("-q, --query <FILTER>") && help.contains("--raw-output"),
         "{help}"
     );
     // And what else it can be asked for.
@@ -195,15 +196,14 @@ fn it_says_what_build_it_is() {
 
 #[test]
 fn a_command_it_does_not_have_is_refused() {
-    // It's taken for a filter, and there's no filter by that name either.
-    let output = hostfacts(&["nosuchcommand"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    let complaint = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        complaint.contains("there's no filter called `nosuchcommand`"),
-        "{complaint}"
-    );
+    // Nor is a filter taken without the option that says it's one.
+    for word in ["nosuchcommand", ".os.name"] {
+        let output = hostfacts(&[word]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let complaint = String::from_utf8_lossy(&output.stderr);
+        assert!(complaint.contains(word), "{complaint}");
+    }
 }
 
 #[test]

@@ -40,10 +40,11 @@ struct Arguments {
     output: Format,
     /// Print text a filter picks out as it is, without quotes, for a shell to
     /// take
-    #[arg(short, long, requires = "filter")]
+    #[arg(short, long, requires = "query")]
     raw_output: bool,
     /// A filter in jq's language that picks facts out, such as `.os.name`
-    filter: Option<String>,
+    #[arg(short, long, value_name = "FILTER")]
+    query: Option<String>,
     /// What to print, which is the facts unless something else is asked for.
     #[command(subcommand)]
     command: Option<Command>,
@@ -68,7 +69,7 @@ struct Printing<'a> {
 impl Arguments {
     fn printing(&self) -> Printing<'_> {
         Printing {
-            filter: self.filter.as_deref(),
+            filter: self.query.as_deref(),
             format: self.output,
             raw: self.raw_output,
         }
@@ -260,11 +261,10 @@ mod tests {
         let json = (Some(Command::Version), Format::Json);
         assert_eq!(parsed(&["hostfacts", "version", "-o", "json"]), json);
         assert_eq!(parsed(&["hostfacts", "-o", "json", "version"]), json);
-        // A word that isn't a subcommand is taken for a filter, which is then
-        // refused for not being one.
-        let word = Arguments::parse_from(["hostfacts", "no-such-command"]);
-        assert_eq!(word.command, None);
-        assert_eq!(word.filter.as_deref(), Some("no-such-command"));
+        // A word that isn't a subcommand is refused, and so is a filter that
+        // isn't given as one.
+        assert!(Arguments::try_parse_from(["hostfacts", "no-such-command"]).is_err());
+        assert!(Arguments::try_parse_from(["hostfacts", ".os.name"]).is_err());
     }
 
     #[test]
@@ -310,28 +310,30 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_is_given_after_the_options_or_before_them() {
+    fn a_filter_is_given_with_its_own_option() {
         let parsed = |arguments: &[&str]| {
             let arguments = Arguments::parse_from(arguments);
-            (arguments.filter, arguments.output, arguments.raw_output)
+            (arguments.query, arguments.output, arguments.raw_output)
         };
         assert_eq!(parsed(&["hostfacts"]), (None, Format::Yaml, false));
         let name = Some(".os.name".to_string());
         assert_eq!(
-            parsed(&["hostfacts", ".os.name"]),
+            parsed(&["hostfacts", "-q", ".os.name"]),
             (name.clone(), Format::Yaml, false)
         );
         assert_eq!(
-            parsed(&["hostfacts", "-o", "json", "-r", ".os.name"]),
+            parsed(&["hostfacts", "--query=.os.name", "-o", "json", "-r"]),
             (name.clone(), Format::Json, true)
         );
         assert_eq!(
-            parsed(&["hostfacts", ".os.name", "--raw-output"]),
+            parsed(&["hostfacts", "--raw-output", "--query", ".os.name"]),
             (name, Format::Yaml, true)
         );
         // Text is only printed as it is when a filter picks it out.
         assert!(Arguments::try_parse_from(["hostfacts", "-r"]).is_err());
-        assert!(Arguments::try_parse_from(["hostfacts", ".os", ".kernel"]).is_err());
+        assert!(Arguments::try_parse_from(["hostfacts", "-q"]).is_err());
+        // The subcommand has no facts to pick from.
+        assert!(Arguments::try_parse_from(["hostfacts", "version", "-q", ".os"]).is_err());
     }
 
     #[test]

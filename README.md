@@ -35,15 +35,16 @@ reader of the older YAML 1.1, such as Ruby's, takes a few more shapes for
 numbers, `1,000` and `02:00` among them. No fact has those shapes today, but an
 interface or a service could be named so. JSON has no such doubt.
 
-A filter picks facts out. It's written in [jq](https://jqlang.org)'s language:
+`-q`, or `--query`, takes a filter that picks facts out. It's written in
+[jq](https://jqlang.org)'s language:
 
 ```
-$ hostfacts .os.name
+$ hostfacts -q .os.name
 Ubuntu
-$ hostfacts '.networking.interfaces | keys'
+$ hostfacts -q '.networking.interfaces | keys'
 - eth0
 - lo
-$ hostfacts -o json '.networking.interfaces | to_entries[] | select(.value.mtu > 1500) | .key'
+$ hostfacts -o json -q '.networking.interfaces | to_entries[] | select(.value.mtu > 1500) | .key'
 "lo"
 ```
 
@@ -53,7 +54,7 @@ that's picked out as it is, without the quotes a format would put on it, which
 is what a shell script wants:
 
 ```
-major=$(hostfacts -r .os.release.major)
+major=$(hostfacts -r -q .os.release.major)
 ```
 
 `hostfacts version` prints the version, the commit it was built from, the Rust
