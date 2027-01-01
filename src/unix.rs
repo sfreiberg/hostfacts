@@ -79,6 +79,12 @@ pub(crate) fn interface_name(index: u32) -> Option<String> {
     crate::said(Some(name.to_string_lossy().into_owned()))
 }
 
+/// A number as wide as any of these systems keeps one, whichever width this
+/// one does. They differ in how wide a size or a count is.
+pub(crate) fn wide(number: impl Into<u64>) -> u64 {
+    number.into()
+}
+
 /// A release with its numbers apart: `14.1-RELEASE` is 14 and 1.
 pub(crate) fn release(full: &str) -> Option<Release> {
     let full = full.trim();

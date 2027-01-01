@@ -18,6 +18,11 @@ pub(crate) fn os(kernel: &str, kernelrelease: Option<&str>) -> Os {
     }
 }
 
+/// Neither says which filesystems it can mount yet.
+pub(crate) fn filesystems() -> Option<String> {
+    None
+}
+
 /// Finds the DHCP server an interface's address came from, from the leases
 /// `dhclient` or `dhcpcd` keeps, which are read once, here.
 pub(crate) fn dhcp_servers() -> impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr> {

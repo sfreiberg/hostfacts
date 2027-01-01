@@ -1,6 +1,6 @@
 //! macOS, which facter knows by its kernel, Darwin.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::process::{Command, Stdio};
@@ -8,16 +8,52 @@ use std::time::{Duration, Instant};
 
 use sysinfo::System;
 
-use crate::Processors;
+use crate::mount_table::Wording;
 use crate::networking::Listed;
 use crate::os::{MacVersion, Macosx, Os};
 use crate::route_socket::Layout;
 use crate::sysctl::{bytes, number};
 use crate::unix::Topology;
+use crate::{Mountpoint, Processors};
 
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "Darwin";
+
+/// How a Mac words its mounts, as its `mount` does.
+const MOUNTS: Wording = Wording {
+    kernels_own: &["autofs", "devfs"],
+    local: libc::MNT_LOCAL as u64,
+    options: &[
+        (libc::MNT_LOCAL as u64, "local"),
+        (libc::MNT_NODEV as u64, "nodev"),
+        (libc::MNT_NOEXEC as u64, "noexec"),
+        (libc::MNT_NOSUID as u64, "nosuid"),
+        (libc::MNT_RDONLY as u64, "read-only"),
+        (libc::MNT_SYNCHRONOUS as u64, "synchronous"),
+        (libc::MNT_ASYNC as u64, "asynchronous"),
+        (libc::MNT_UNION as u64, "union"),
+        (libc::MNT_QUOTA as u64, "with quotas"),
+        (libc::MNT_JOURNALED as u64, "journaled"),
+        (libc::MNT_NOATIME as u64, "noatime"),
+        (libc::MNT_DONTBROWSE as u64, "nobrowse"),
+        (libc::MNT_AUTOMOUNTED as u64, "automounted"),
+        (libc::MNT_IGNORE_OWNERSHIP as u64, "noowners"),
+        (libc::MNT_CPROTECT as u64, "protect"),
+        (libc::MNT_QUARANTINE as u64, "quarantine"),
+    ],
+};
+
+/// What's mounted, by path, or why it couldn't be listed.
+pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, String>> {
+    let listed = crate::fsstat::listed();
+    Some(listed.map(|listed| crate::mount_table::mountpoints(listed, &MOUNTS)))
+}
+
+/// A Mac doesn't say which filesystems it can mount yet.
+pub(crate) fn filesystems() -> Option<String> {
+    None
+}
 
 /// The release is Darwin's, and the version people know is under `macosx`.
 pub(crate) fn os() -> Os {

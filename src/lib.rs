@@ -2,6 +2,7 @@
 //! names, addresses and hardware. The facts are named as facter names them, except
 //! where [`Facts`] says otherwise.
 
+mod mountpoints;
 mod networking;
 mod os;
 
@@ -19,12 +20,18 @@ compile_error!("hostfacts is written for Linux, macOS, Windows, FreeBSD and NetB
 mod bsd;
 #[cfg(target_os = "freebsd")]
 mod freebsd;
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+mod fsstat;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 mod leases;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+mod mount_table;
+#[cfg(unix)]
+mod mounts;
 #[cfg(target_os = "netbsd")]
 mod netbsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -49,11 +56,13 @@ use netbsd as platform;
 #[cfg(windows)]
 use windows as platform;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
+pub use mountpoints::Mountpoint;
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
 
@@ -65,6 +74,8 @@ pub enum Error {
     System(String),
     /// The interfaces couldn't be listed, so `networking` has none of them.
     Interfaces(String),
+    /// What's mounted couldn't be listed, so there are no `mountpoints`.
+    Mountpoints(String),
 }
 
 impl fmt::Display for Error {
@@ -72,6 +83,7 @@ impl fmt::Display for Error {
         match self {
             Self::System(why) => write!(formatter, "gathering facts: {why}"),
             Self::Interfaces(why) => write!(formatter, "listing the interfaces: {why}"),
+            Self::Mountpoints(why) => write!(formatter, "listing what's mounted: {why}"),
         }
     }
 }
@@ -84,6 +96,9 @@ impl std::error::Error for Error {}
 /// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
 /// - Sizes are in bytes only.
 /// - `services` lists what's installed, which facter has no fact for.
+/// - `mountpoints` says how much each holds and not how full it is, which is
+///   what the host is doing. It leaves out the kernel's own filesystems and
+///   those kept in memory, such as `proc` and `tmpfs`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Facts {
     /// `Linux`, `Darwin`, `windows`, `FreeBSD` or `NetBSD`.
@@ -103,6 +118,15 @@ pub struct Facts {
     pub networking: Networking,
     /// Virtual hosts and missing rights leave some of these out.
     pub dmi: Dmi,
+    /// Every filesystem that's mounted, by the path it's mounted at. Left out
+    /// if they couldn't be listed, which `errors` then says, and on Windows,
+    /// whose volumes aren't read yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mountpoints: Option<BTreeMap<String, Mountpoint>>,
+    /// The filesystems Linux can mount from a disk, such as `ext4,xfs`. Other
+    /// systems don't say theirs yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filesystems: Option<String>,
     /// The services Windows has installed, by the names it knows them by, such as
     /// `W3SVC`. Other systems don't list theirs yet.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -226,6 +250,15 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         routes: networking::routes(platform::route_interface),
         privacy: platform::privacy_addresses(interfaces.as_deref().unwrap_or_default()),
     };
+    // The same goes for a host that won't list what it has mounted.
+    let mountpoints = match platform::mountpoints() {
+        Some(Ok(mountpoints)) => Some(mountpoints),
+        Some(Err(why)) => {
+            errors.push(Error::Mountpoints(why));
+            None
+        }
+        None => None,
+    };
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
 
@@ -249,6 +282,8 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             platform::dhcp_servers(),
         ),
         dmi: dmi(),
+        mountpoints,
+        filesystems: platform::filesystems(),
         services: platform::services(),
         errors,
     })

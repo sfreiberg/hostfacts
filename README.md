@@ -1,7 +1,8 @@
 # hostfacts
 
 hostfacts reports facts about the machine it runs on: the operating system,
-processors, memory, hostname, network addresses and hardware. It's a Rust
+processors, memory, hostname, network addresses, hardware and mounted
+filesystems. It's a Rust
 library with a command-line tool on top, along the lines of Puppet's
 [facter](https://github.com/puppetlabs/facter), and it uses facter's fact
 names wherever they make sense.
@@ -99,6 +100,12 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   `bindings` and `bindings6`. NetBSD's privacy addresses aren't told apart yet.
 - Sizes are given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
+- `mountpoints` gives the size of each filesystem and not how full it is,
+  which changes by the minute. It leaves out the kernel's own filesystems and
+  those kept in memory, such as `proc` and `tmpfs`. A network share is listed
+  without a size, so a server that's gone can't hold the facts up. Windows'
+  volumes aren't listed.
+- `filesystems` is only on Linux.
 
 ## License
 

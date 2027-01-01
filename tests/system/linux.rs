@@ -172,3 +172,23 @@ fn each_interface_has_the_addresses_ip_lists() {
         );
     }
 }
+
+#[test]
+fn the_filesystems_are_ones_the_kernel_keeps_on_disks() {
+    // Such as `nodev	sysfs` for one that isn't, and `	ext4` for one that is.
+    let known = std::fs::read_to_string("/proc/filesystems").unwrap();
+    let on_disks: Vec<&str> = known
+        .lines()
+        .filter(|line| !line.starts_with("nodev"))
+        .map(str::trim)
+        .collect();
+    // A kernel with none built in and none loaded says nothing.
+    let filesystems = facts().filesystems.unwrap_or_default();
+    for filesystem in filesystems.split(',').filter(|name| !name.is_empty()) {
+        assert!(on_disks.contains(&filesystem), "{filesystem}");
+    }
+    assert_eq!(
+        filesystems.is_empty(),
+        on_disks.iter().all(|name| *name == "fuseblk")
+    );
+}
