@@ -8,7 +8,8 @@
 use std::fmt;
 use std::io::Write;
 
-use jaq_core::load::{Arena, File, Loader};
+use jaq_core::load::parse::Def;
+use jaq_core::load::{Arena, File, Lexer, Loader};
 use jaq_core::{Compiler, Ctx, Native, ValX, Vars, compile, data, load};
 use jaq_json::{Num, Val};
 use serde::{Deserialize, Serialize};
@@ -21,15 +22,20 @@ type Data = data::JustLut<Val>;
 
 /// What jq has that a filter here may not call, as each reaches past the
 /// facts: to the environment, to the clock and the timezone, or to the program
-/// itself, whose exit status is the command's to give.
-const WITHHELD: [&str; 6] = [
+/// itself, whose exit status is the command's to give. `strptime` is among
+/// them because it looks up a timezone it's given the name of on this host.
+const WITHHELD: [&str; 7] = [
     "env",
     "halt",
     "halt_error",
     "localtime",
     "now",
     "strflocaltime",
+    "strptime",
 ];
+
+/// Filters jq has that the library doesn't, written in jq's own language.
+const MORE_OF_JQ: &str = include_str!("defs.jq");
 
 /// The filter that picks out everything, which is what no filter means.
 const EVERYTHING: &str = ".";
@@ -38,14 +44,16 @@ const EVERYTHING: &str = ".";
 /// couldn't use, which can be every fact there is.
 const MOST_SAID: usize = 200;
 
+/// How deep the lists and objects a filter picks out may be, one in another.
+/// The facts are a third as deep, and what's far deeper is a filter gone
+/// wrong, which is stopped here before it's too deep to be written out.
+const DEEPEST: usize = 20;
+
 /// Why a filter gave no more results.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
     /// The filter isn't one that can be run, and why.
     Unreadable(String),
-    /// What's to be filtered couldn't be handed to the filter, which is no
-    /// fault of the filter's.
-    Unprepared(String),
     /// The filter ran and failed on what it was given, and why.
     Failed(String),
 }
@@ -55,7 +63,6 @@ impl Error {
     pub(crate) fn status(&self) -> Status {
         match self {
             Self::Unreadable(_) => Status::BadArguments,
-            Self::Unprepared(_) => Status::NotWritten,
             Self::Failed(_) => Status::FilterFailed,
         }
     }
@@ -65,7 +72,6 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unreadable(why) => write!(formatter, "the filter can't be read: {why}"),
-            Self::Unprepared(why) => write!(formatter, "it couldn't be filtered: {why}"),
             Self::Failed(why) => write!(formatter, "the filter failed: {why}"),
         }
     }
@@ -86,7 +92,8 @@ impl Filter {
         let definitions = jaq_core::defs()
             .chain(jaq_std::defs())
             .chain(jaq_json::defs())
-            .filter(|definition| !WITHHELD.contains(&definition.name));
+            .filter(|definition| !WITHHELD.contains(&definition.name))
+            .chain(more_of_jq());
         let built_in = jaq_core::funs()
             .chain(jaq_std::funs())
             .chain(jaq_json::funs())
@@ -109,39 +116,53 @@ impl Filter {
     pub(crate) fn run(
         &self,
         filtered: &impl Serialize,
-    ) -> Result<impl Iterator<Item = Result<Value, Error>> + '_, Error> {
+    ) -> impl Iterator<Item = Result<Value, Error>> + '_ {
         // It goes in as the JSON it would be printed as, in the same order.
-        let input = serde_json::to_value(filtered)
-            .and_then(Val::deserialize)
-            .map_err(|error| Error::Unprepared(error.to_string()))?;
-
+        let input = serde_json::to_value(filtered).and_then(Val::deserialize);
         let context = Ctx::<Data>::new(&self.compiled.lut, Vars::new([]));
-        let mut results = self.compiled.id.run((context, input));
+        let mut results = input.map(|input| self.compiled.id.run((context, input)));
         let mut failed = false;
-        Ok(std::iter::from_fn(move || {
+        std::iter::from_fn(move || {
             if failed {
                 return None;
             }
-            let outcome = outcome(results.next()?);
+            let outcome = match &mut results {
+                Ok(results) => outcome(results.next()?),
+                Err(not_json) => Err(Error::Failed(format!(
+                    "what it was given can't be JSON: {not_json}"
+                ))),
+            };
             failed = outcome.is_err();
             Some(outcome)
-        }))
+        })
     }
 }
 
+/// The filters in `MORE_OF_JQ`.
+fn more_of_jq() -> impl Iterator<Item = Def<&'static str>> {
+    let read = load::parse(MORE_OF_JQ, |parser| parser.defs());
+    // They're part of the program, and a test reads every one.
+    read.unwrap_or_default().into_iter()
+}
+
 /// Whether a filter is nothing but space and comments, which jq takes to mean
-/// everything.
+/// everything. The library says what a comment is, as it does for the rest.
 fn says_nothing(code: &str) -> bool {
-    let lines = code.lines().map(str::trim_start);
-    lines
-        .into_iter()
-        .all(|line| line.is_empty() || line.starts_with('#'))
+    Lexer::new(code).lex().is_ok_and(|words| words.is_empty())
 }
 
 /// What came of one step of a filter, as what's printed or why it stopped.
 fn outcome(result: ValX<'_, Val>) -> Result<Value, Error> {
     let stopped = match result {
-        Ok(picked) => return json(&picked).map_err(Error::Failed),
+        Ok(picked) => {
+            let json = json(&picked, DEEPEST);
+            if json.is_err() {
+                // It may be too deep to take apart, which is done one inside
+                // another. It's left as it is, as the program is about to end.
+                std::mem::forget(picked);
+            }
+            return json.map_err(Error::Failed);
+        }
         Err(stopped) => stopped,
     };
     match stopped.get_err() {
@@ -172,7 +193,15 @@ fn shortened(text: &str) -> String {
 /// What a filter picked out, as JSON, or why it can't be. A filter's values
 /// are nearly JSON's, and a number that isn't is turned into what jq prints
 /// for it.
-fn json(picked: &Val) -> Result<Value, String> {
+///
+/// `deeper` is how many more lists and objects may be gone into.
+fn json(picked: &Val, deeper: usize) -> Result<Value, String> {
+    let inside = |part: &Val| match deeper.checked_sub(1) {
+        Some(deeper) => json(part, deeper),
+        None => Err(format!(
+            "what it picked out goes more than {DEEPEST} lists and objects deep"
+        )),
+    };
     Ok(match picked {
         Val::Null => Value::Null,
         Val::Bool(truth) => Value::Bool(*truth),
@@ -180,11 +209,11 @@ fn json(picked: &Val) -> Result<Value, String> {
         Val::TStr(text) | Val::BStr(text) => {
             Value::String(String::from_utf8_lossy(text).into_owned())
         }
-        Val::Arr(items) => Value::Array(items.iter().map(json).collect::<Result<_, _>>()?),
+        Val::Arr(items) => Value::Array(items.iter().map(inside).collect::<Result<_, _>>()?),
         Val::Obj(parts) => {
             let named = parts
                 .iter()
-                .map(|(name, part)| Ok((json_name(name)?, json(part)?)));
+                .map(|(name, part)| Ok((json_name(name)?, inside(part)?)));
             Value::Object(named.collect::<Result<_, String>>()?)
         }
     })
@@ -195,7 +224,10 @@ fn json(picked: &Val) -> Result<Value, String> {
 fn json_name(name: &Val) -> Result<String, String> {
     match name {
         Val::TStr(text) => Ok(String::from_utf8_lossy(text).into_owned()),
-        other => Err(format!("`{other}` is used as a name, and only text can be")),
+        other => Err(format!(
+            "`{}` is used as a name, and only text can be",
+            shortened(&other.to_string())
+        )),
     }
 }
 
@@ -203,7 +235,7 @@ fn json_number(number: &Num) -> Value {
     match number {
         Num::Int(whole) => Value::from(*whole),
         Num::Float(float) => json_float(*float),
-        // A whole number of any size, and a decimal, both as their digits.
+        // A whole number of any size, and a decimal, both from their digits.
         Num::BigInt(big) => json_digits(&big.to_string()),
         Num::Dec(decimal) => json_digits(decimal),
     }
@@ -220,20 +252,25 @@ fn json_digits(digits: &str) -> Value {
 
 /// A float as jq prints one. JSON has no way to write what isn't a number or
 /// has no end, so the first is nothing and the second is the largest there is.
-/// A whole number is written without a decimal point, as `4 / 2` is 2.
+/// A whole number that fits in 64 bits is written without a decimal point, as
+/// `4 / 2` is 2.
 fn json_float(float: f64) -> Value {
-    /// Past this a float has no digits to spare for a fraction, and holds
-    /// whole numbers an `i64` can't.
-    const WHOLE_NUMBERS: f64 = 9_007_199_254_740_992.0;
+    /// One more than the largest `i64` and `u64`, which are both floats.
+    const PAST_I64: f64 = 9_223_372_036_854_775_808.0;
+    const PAST_U64: f64 = 18_446_744_073_709_551_616.0;
 
     if float.is_nan() {
         return Value::Null;
     }
     let finite = float.clamp(f64::MIN, f64::MAX);
-    if finite.fract() == 0.0 && finite.abs() < WHOLE_NUMBERS {
-        return Value::from(finite as i64);
+    let whole = finite.fract() == 0.0;
+    if whole && (-PAST_I64..PAST_I64).contains(&finite) {
+        Value::from(finite as i64)
+    } else if whole && (PAST_I64..PAST_U64).contains(&finite) {
+        Value::from(finite as u64)
+    } else {
+        Number::from_f64(finite).map_or(Value::Null, Value::Number)
     }
-    Number::from_f64(finite).map_or(Value::Null, Value::Number)
 }
 
 /// What's wrong with a filter that can't be read.
@@ -276,8 +313,12 @@ fn undefined(errors: &compile::Errors<&str, ()>) -> String {
     problems.collect::<Vec<_>>().join(", and ")
 }
 
-/// Lets a filter's `debug` and `stderr` be heard. The library says them
-/// through a logger, and nothing hears them otherwise.
+/// Lets a filter's `debug` and `stderr` be heard, as jq says them. The library
+/// says them through a logger, and nothing hears them otherwise.
+///
+/// They go straight to standard error as they're said. A logger is the whole
+/// program's, and a filter with no end can say them without end, so they
+/// aren't kept to be handed on.
 pub(crate) fn hear_filters() {
     /// Where the library's own messages come from. Nothing else that logs is
     /// listened to, or it would be printed among the complaints.
@@ -291,10 +332,18 @@ pub(crate) fn hear_filters() {
         }
 
         fn log(&self, message: &log::Record<'_>) {
-            if self.enabled(message.metadata()) {
-                // If nothing is listening, there's nobody to tell.
-                let _ = writeln!(std::io::stderr(), "{}", message.args());
+            if !self.enabled(message.metadata()) {
+                return;
             }
+            let said = message.args();
+            let mut errors = std::io::stderr();
+            // `debug` is said at one level, marked as jq marks it, and
+            // `stderr` at another, as it is. If nothing is listening, there's
+            // nobody to tell.
+            let _ = match message.level() {
+                log::Level::Debug => writeln!(errors, r#"["DEBUG:",{said}]"#),
+                _ => write!(errors, "{said}"),
+            };
         }
 
         fn flush(&self) {}
@@ -331,7 +380,7 @@ mod tests {
 
     /// Everything a filter picks out of the facts, or why it stopped.
     fn run(filter: &str) -> Result<Vec<Value>, Error> {
-        Filter::compile(filter)?.run(&facts())?.collect()
+        Filter::compile(filter)?.run(&facts()).collect()
     }
 
     fn picked(filter: &str) -> Vec<Value> {
@@ -359,6 +408,8 @@ mod tests {
         // Nor does one that's only a note to whoever reads it.
         assert_eq!(picked("# everything\n"), [facts()]);
         assert_eq!(picked("# the name\n.os.name"), [json!("Ubuntu")]);
+        // A note carried on to the next line is still only a note.
+        assert_eq!(picked("# every\\\nthing"), [facts()]);
     }
 
     #[test]
@@ -412,15 +463,101 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_when_something_is_taken_away_stays_in_order() {
+        let left = |filter: &str| picked(&format!("{filter} | keys_unsorted"));
+        assert_eq!(
+            left("del(.os)"),
+            [json!(["kernel", "processors", "memory", "networking"])]
+        );
+        assert_eq!(
+            left("del(.kernel, .memory)"),
+            [json!(["os", "processors", "networking"])]
+        );
+        assert_eq!(
+            left(r#"delpaths([["kernel"], ["os"]])"#),
+            [json!(["processors", "memory", "networking"])]
+        );
+        // Further in, and where there's nothing to take away.
+        assert_eq!(
+            picked(
+                r#"del(.networking.interfaces.eth0, .os.codename.none) | .networking.interfaces | keys_unsorted"#
+            ),
+            [json!(["eth0.100", "lo"])]
+        );
+        assert_eq!(left("del(.nothing)"), left("."));
+        // From a list, whichever way round they're named.
+        assert_eq!(picked("[1, 2, 3, 4] | del(.[2, 0])"), [json!([2, 4])]);
+        assert_eq!(
+            picked("[{a: 1, b: 2, c: 3}] | del(.[0].a)"),
+            [json!([{"b": 2, "c": 3}])]
+        );
+        assert_eq!(picked("null | del(.a)"), [json!(null)]);
+        assert_eq!(picked("del(.)"), [json!(null)]);
+    }
+
+    #[test]
+    fn filters_jq_has_and_the_library_leaves_out_are_there() {
+        // Every one of them is read, or none would be.
+        assert!(more_of_jq().count() > 10);
+
+        assert_eq!(
+            picked(r#"["a\"b", 1, null, true, "c\td"] | @csv, @tsv"#),
+            [
+                json!(r#""a""b",1,,true,"c	d""#),
+                json!("a\"b\t1\t\ttrue\tc\\td")
+            ]
+        );
+        assert_eq!(
+            picked(r#".networking.interfaces | to_entries[] | [.key, .value.mtu] | @tsv"#),
+            [
+                json!("eth0\t1500"),
+                json!("eth0.100\t1500"),
+                json!("lo\t65536")
+            ]
+        );
+        assert!(matches!(run("[[1]] | @csv"), Err(Error::Failed(_))));
+        assert!(matches!(run(".kernel | @tsv"), Err(Error::Failed(_))));
+        assert_eq!(
+            picked("[[1, [2]] | tostream]"),
+            [json!([[[0], 1], [[1, 0], 2], [[1, 0]], [[1]]])]
+        );
+        assert_eq!(
+            picked("[{a: 1, b: {}} | tostream]"),
+            [json!([[["a"], 1], [["b"], {}], [["b"]]])]
+        );
+        assert_eq!(picked("[.kernel | tostream]"), [json!([[[], "Linux"]])]);
+        assert_eq!(picked("2 | IN(1, 2), IN(3)"), [json!(true), json!(false)]);
+        assert_eq!(picked("IN(.processors.count; 3, 4)"), [json!(true)]);
+        assert_eq!(
+            picked("[{id: 1}, {id: 2}] | INDEX(.id)"),
+            [json!({"1": {"id": 1}, "2": {"id": 2}})]
+        );
+        assert_eq!(picked("65 | ascii"), [json!("A")]);
+        assert_eq!(picked("1 | toarray"), [json!([1])]);
+        assert_eq!(picked("[1] | toarray"), [json!([1])]);
+        assert_eq!(picked(r#""xax" | trimstr("x")"#), [json!("a")]);
+    }
+
+    #[test]
+    fn what_is_picked_out_can_only_be_so_deep() {
+        let nested = |deep: usize| format!("reduce range({deep}) as $i (1; [.])");
+        assert_eq!(picked(&nested(2)), [json!([[1]])]);
+        assert_eq!(picked(&nested(DEEPEST)).len(), 1);
+        let too_deep = |filter: &str| {
+            let why = "what it picked out goes more than 20 lists and objects deep";
+            assert_eq!(run(filter), Err(Error::Failed(why.to_string())), "{filter}");
+        };
+        too_deep(&nested(DEEPEST + 1));
+        too_deep("reduce range(21) as $i (1; {a: .})");
+        // Far deeper than could be gone into, or taken apart.
+        too_deep(&nested(1_000_000));
+    }
+
+    #[test]
     fn results_come_one_at_a_time_so_a_filter_with_no_end_can_be_left() {
         // Far more than is taken, so a filter that ran to its end would be noticed.
         let filter = Filter::compile("limit(100000000; repeat(.kernel))").unwrap();
-        let first: Vec<Value> = filter
-            .run(&facts())
-            .unwrap()
-            .take(3)
-            .map(Result::unwrap)
-            .collect();
+        let first: Vec<Value> = filter.run(&facts()).take(3).map(Result::unwrap).collect();
         assert_eq!(first, [json!("Linux"), json!("Linux"), json!("Linux")]);
     }
 
@@ -434,6 +571,12 @@ mod tests {
         );
         assert_eq!(picked("1 / 4"), [json!(0.25)]);
         assert_eq!(picked("-3.0"), [json!(-3)]);
+        // However large, if 64 bits hold it.
+        assert_eq!(picked("pow(2; 53)"), [json!(9_007_199_254_740_992_u64)]);
+        assert_eq!(picked("pow(2; 62)"), [json!(4_611_686_018_427_387_904_u64)]);
+        assert_eq!(picked("-pow(2; 63)"), [json!(i64::MIN)]);
+        assert_eq!(picked("pow(2; 63)"), [json!(9_223_372_036_854_775_808_u64)]);
+        assert_eq!(picked("pow(2; 64)"), [json!(18_446_744_073_709_551_616.0)]);
         // One too large for a machine's word is still every digit of itself.
         assert_eq!(
             picked("18446744073709551615"),
@@ -458,6 +601,15 @@ mod tests {
         );
         // Wherever in what's picked out it is.
         assert!(matches!(run("[{(true): 1}]"), Err(Error::Failed(_))));
+        // A name that's every fact is cut short.
+        let Err(Error::Failed(long)) = run("{(.): 1}") else {
+            panic!("every fact was taken as a name");
+        };
+        assert!(long.chars().count() < MOST_SAID + 60, "{long}");
+        assert!(
+            long.ends_with("…` is used as a name, and only text can be"),
+            "{long}"
+        );
     }
 
     #[test]
@@ -471,6 +623,7 @@ mod tests {
             "now",
             "localtime",
             r#"strflocaltime("%H")"#,
+            r#"strptime("%Y")"#,
             "halt",
             "halt(7)",
             "halt_error",
@@ -567,7 +720,7 @@ mod tests {
         // What was picked out before it is kept, and nothing after it is run,
         // which here would never end.
         let filter = Filter::compile(r#".kernel, error("later"), repeat(.os)"#).unwrap();
-        let results: Vec<_> = filter.run(&facts()).unwrap().collect();
+        let results: Vec<_> = filter.run(&facts()).collect();
         assert_eq!(
             results,
             [Ok(json!("Linux")), Err(Error::Failed("later".to_string()))]
@@ -589,9 +742,6 @@ mod tests {
         let unreadable = Error::Unreadable("why".to_string());
         assert_eq!(unreadable.status(), Status::BadArguments);
         assert_eq!(unreadable.to_string(), "the filter can't be read: why");
-        let unprepared = Error::Unprepared("why".to_string());
-        assert_eq!(unprepared.status(), Status::NotWritten);
-        assert_eq!(unprepared.to_string(), "it couldn't be filtered: why");
         let failed = Error::Failed("why".to_string());
         assert_eq!(failed.status(), Status::FilterFailed);
         assert_eq!(failed.to_string(), "the filter failed: why");
@@ -600,16 +750,11 @@ mod tests {
     #[test]
     fn this_hosts_facts_can_be_filtered() {
         let facts = hostfacts::gather_with(hostfacts::Fqdn::Skip).unwrap();
-        let kernel: Vec<_> = Filter::compile(".kernel")
-            .unwrap()
-            .run(&facts)
-            .unwrap()
-            .collect();
+        let kernel: Vec<_> = Filter::compile(".kernel").unwrap().run(&facts).collect();
         assert_eq!(kernel, [Ok(json!(facts.kernel))]);
         let count: Vec<_> = Filter::compile(".processors.count")
             .unwrap()
             .run(&facts)
-            .unwrap()
             .collect();
         assert_eq!(count, [Ok(json!(facts.processors.count))]);
     }

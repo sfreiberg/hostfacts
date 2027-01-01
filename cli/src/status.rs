@@ -14,19 +14,22 @@ pub(crate) enum Status {
     NotWritten,
     /// What `jq` exits with when a filter fails on what it's given.
     FilterFailed,
+    /// Only with `--exit-status`, which asks for it.
+    NothingPicked,
     /// A shell reports 141 for a program stopped because its reader went
     /// away, which is what this amounts to.
     ReaderLeft,
 }
 
 impl Status {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Complete,
         Self::NothingGathered,
         Self::BadArguments,
         Self::SomeFactsMissing,
         Self::NotWritten,
         Self::FilterFailed,
+        Self::NothingPicked,
         Self::ReaderLeft,
     ];
 
@@ -38,6 +41,7 @@ impl Status {
             Self::SomeFactsMissing => 3,
             Self::NotWritten => 4,
             Self::FilterFailed => 5,
+            Self::NothingPicked => 6,
             Self::ReaderLeft => 141,
         }
     }
@@ -50,6 +54,9 @@ impl Status {
             Self::SomeFactsMissing => "some facts couldn't be gathered, and the rest were printed",
             Self::NotWritten => "what was asked for couldn't be written out",
             Self::FilterFailed => "the filter failed on these facts",
+            Self::NothingPicked => {
+                "with --exit-status, the filter picked out nothing, or null or false last"
+            }
             Self::ReaderLeft => "whatever was reading stopped before the end",
         }
     }

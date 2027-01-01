@@ -5,12 +5,13 @@ mod query;
 mod status;
 mod version;
 
-use std::io::{self, BufWriter, ErrorKind, Write};
+use std::io::{self, BufWriter, ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use hostfacts::Facts;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::output::Format;
 use crate::query::Filter;
@@ -52,14 +53,12 @@ struct Arguments {
     query: Option<String>,
     /// Print text a filter picks out as it is, without quotes, a line each,
     /// for a shell to take
-    #[arg(
-        short,
-        long,
-        global = true,
-        requires = "query",
-        overrides_with = "raw_output"
-    )]
+    #[arg(short, long, global = true, overrides_with = "raw_output")]
     raw_output: bool,
+    /// Exit with a status that says so if the last thing a filter picks out
+    /// is null or false, or it picks out nothing, for a shell to test
+    #[arg(short, long, global = true, overrides_with = "exit_status")]
+    exit_status: bool,
     /// What to print, which is the facts unless something else is asked for.
     #[command(subcommand)]
     command: Option<Command>,
@@ -76,8 +75,19 @@ enum Command {
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
     query::hear_filters();
-    let (output, complaints) = (&mut io::stdout(), &mut io::stderr());
-    run(&arguments, hostfacts::gather, output, complaints).into()
+    let output = Output {
+        watched: io::stdout().is_terminal(),
+        to: &mut io::stdout(),
+    };
+    run(&arguments, hostfacts::gather, output, &mut io::stderr()).into()
+}
+
+/// Where what's asked for is printed.
+struct Output<'a, W> {
+    to: &'a mut W,
+    /// Whether somebody is watching it, at a terminal, and so sees each thing
+    /// a filter picks out as it's picked.
+    watched: bool,
 }
 
 /// Does what the arguments ask, printing to `output` and saying what went
@@ -86,9 +96,17 @@ fn main() -> ExitCode {
 fn run(
     arguments: &Arguments,
     gather: impl FnOnce() -> Result<Facts, hostfacts::Error>,
-    output: &mut impl Write,
+    output: Output<'_, impl Write>,
     complaints: &mut impl Write,
 ) -> Status {
+    // These are checked here and not as the arguments are read, where one
+    // given before `version` and the other after it would be taken apart.
+    if arguments.query.is_none() && (arguments.raw_output || arguments.exit_status) {
+        let problem = "`--raw-output` and `--exit-status` are about what a filter picks out, \
+                       and need one given with `--query`";
+        complain(complaints, problem);
+        return Status::BadArguments;
+    }
     // A filter that can't be read is refused before anything else is done, as
     // any other argument would be.
     let filter = match arguments.query.as_deref().map(Filter::compile).transpose() {
@@ -102,6 +120,7 @@ fn run(
         filter: filter.as_ref(),
         format: arguments.output,
         raw: arguments.raw_output,
+        judged: arguments.exit_status,
     };
     if arguments.command == Some(Command::Version) {
         return show(&BuildInfo::current(), showing, output, complaints);
@@ -131,6 +150,8 @@ struct Showing<'a> {
     format: Format,
     /// Whether text a filter picks out is printed as it is.
     raw: bool,
+    /// Whether the status says if a filter picked out nothing to speak of.
+    judged: bool,
 }
 
 /// Prints something to `output`, or what a filter picks out of it, and gives
@@ -138,23 +159,28 @@ struct Showing<'a> {
 fn show(
     shown: &impl Serialize,
     showing: Showing<'_>,
-    output: &mut impl Write,
+    output: Output<'_, impl Write>,
     complaints: &mut impl Write,
 ) -> Status {
-    let Some(filter) = showing.filter else {
-        return status_of(output::write(shown, showing.format, output), complaints);
-    };
-    let results = match filter.run(shown) {
-        Ok(results) => results,
-        Err(unprepared) => {
-            complain(complaints, &unprepared.to_string());
-            return unprepared.status();
-        }
-    };
-    // Each thing is printed as it's picked out, so that a reader who has
-    // enough can stop a filter that has no end. They're gathered up and sent
-    // on when there's enough of them, and not in a piece for each.
-    let mut buffered = BufWriter::new(output);
+    match showing.filter {
+        Some(filter) => show_picked(filter.run(shown), showing, output, complaints),
+        None => status_of(output::write(shown, showing.format, output.to), complaints),
+    }
+}
+
+/// Prints each thing a filter picked out as it's picked, so that a reader who
+/// has enough can stop a filter that has no end.
+fn show_picked(
+    results: impl Iterator<Item = Result<Value, query::Error>>,
+    showing: Showing<'_>,
+    output: Output<'_, impl Write>,
+    complaints: &mut impl Write,
+) -> Status {
+    // Somebody watching sees each at once. Otherwise they're gathered up and
+    // sent on when there's enough of them, and not in a piece for each.
+    let mut buffered = BufWriter::new(output.to);
+    // Whether the last thing picked out was something, as `jq` has it.
+    let mut something = false;
     for (place, result) in results.enumerate() {
         let value = match result {
             Ok(value) => value,
@@ -170,13 +196,20 @@ fn show(
                 };
             }
         };
-        let written =
+        let mut written =
             output::write_picked(&value, place, showing.format, showing.raw, &mut buffered);
+        if output.watched {
+            written = written.and_then(|()| buffered.flush());
+        }
         if written.is_err() {
             return status_of(written, complaints);
         }
+        something = !matches!(value, Value::Null | Value::Bool(false));
     }
-    status_of(buffered.flush(), complaints)
+    match status_of(buffered.flush(), complaints) {
+        Status::Complete if showing.judged && !something => Status::NothingPicked,
+        status => status,
+    }
 }
 
 /// The status for how writing something out went.
@@ -234,6 +267,11 @@ mod tests {
         facts
     }
 
+    /// Somewhere to print that nobody is watching, as when it's piped on.
+    fn unwatched<W>(to: &mut W) -> Output<'_, W> {
+        Output { to, watched: false }
+    }
+
     fn text(written: Vec<u8>) -> String {
         String::from_utf8(written).unwrap()
     }
@@ -243,7 +281,12 @@ mod tests {
     fn ran(arguments: &[&str], facts: Facts) -> (Status, String, String) {
         let arguments = Arguments::parse_from([&["hostfacts"], arguments].concat());
         let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = run(&arguments, || Ok(facts), &mut output, &mut complaints);
+        let status = run(
+            &arguments,
+            || Ok(facts),
+            unwatched(&mut output),
+            &mut complaints,
+        );
         (status, text(output), text(complaints))
     }
 
@@ -350,8 +393,6 @@ mod tests {
             parsed(&["hostfacts", "--raw-output", "--query", ".os.name"]),
             (name, Format::Yaml, true)
         );
-        // Text is only printed as it is when a filter picks it out.
-        assert!(Arguments::try_parse_from(["hostfacts", "-r"]).is_err());
         assert!(Arguments::try_parse_from(["hostfacts", "-q"]).is_err());
         // One that starts with a dash is still the filter.
         let negative = Arguments::parse_from(["hostfacts", "-q", "-(.processors.count)"]);
@@ -392,7 +433,7 @@ mod tests {
         let arguments = Arguments::parse_from(["hostfacts"]);
         let nothing = || Err(Error::System("not today".to_string()));
         let (mut output, mut complaints) = (Vec::new(), Vec::new());
-        let status = run(&arguments, nothing, &mut output, &mut complaints);
+        let status = run(&arguments, nothing, unwatched(&mut output), &mut complaints);
         assert_eq!(status, Status::NothingGathered);
         assert!(output.is_empty());
         assert_eq!(text(complaints), "hostfacts: gathering facts: not today\n");
@@ -426,7 +467,7 @@ mod tests {
         let arguments = Arguments::parse_from(["hostfacts", "-q", ".os |"]);
         let (mut output, mut complaints) = (Vec::new(), Vec::new());
         let never = || -> Result<Facts, Error> { panic!("the facts were gathered") };
-        let status = run(&arguments, never, &mut output, &mut complaints);
+        let status = run(&arguments, never, unwatched(&mut output), &mut complaints);
 
         assert_eq!(status, Status::BadArguments);
         assert!(output.is_empty());
@@ -453,12 +494,90 @@ mod tests {
     }
 
     #[test]
+    fn what_is_about_a_filter_is_refused_without_one() {
+        for arguments in [&["-r"][..], &["-e"], &["version", "--raw-output"]] {
+            let (status, printed, complaints) = ran(arguments, facts());
+            assert_eq!(status, Status::BadArguments, "{arguments:?}");
+            assert_eq!(printed, "");
+            assert!(
+                complaints.contains("need one given with `--query`"),
+                "{complaints}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_can_say_whether_a_filter_picked_out_anything() {
+        let status = |arguments: &[&str]| ran(arguments, facts()).0;
+        assert_eq!(status(&["-e", "-q", ".kernel"]), Status::Complete);
+        assert_eq!(status(&["-e", "-q", ".os.codename"]), Status::NothingPicked);
+        assert_eq!(
+            status(&["--exit-status", "-q", "false"]),
+            Status::NothingPicked
+        );
+        assert_eq!(status(&["-e", "-q", "empty"]), Status::NothingPicked);
+        // The last thing is the one that counts.
+        assert_eq!(status(&["-e", "-q", "null, 1"]), Status::Complete);
+        assert_eq!(status(&["-e", "-q", "1, null"]), Status::NothingPicked);
+        assert_eq!(
+            status(&["version", "-q", ".nothing", "-e"]),
+            Status::NothingPicked
+        );
+        // It's only said when it's asked.
+        assert_eq!(status(&["-q", ".os.codename"]), Status::Complete);
+        // A filter that fails has failed, whatever it picked out.
+        assert_eq!(
+            status(&["-e", "-q", "null, error(1)"]),
+            Status::FilterFailed
+        );
+    }
+
+    #[test]
+    fn somebody_watching_sees_each_thing_as_it_is_picked_out() {
+        /// Counts how often what's written is sent on.
+        #[derive(Default)]
+        struct Counting {
+            written: Vec<u8>,
+            sent: usize,
+        }
+
+        impl Write for Counting {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.written.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.sent += 1;
+                Ok(())
+            }
+        }
+
+        let sent = |watched: bool| {
+            let arguments = Arguments::parse_from(["hostfacts", "-q", "1, 2, 3"]);
+            let mut counting = Counting::default();
+            let output = Output {
+                to: &mut counting,
+                watched,
+            };
+            let status = run(&arguments, || Ok(facts()), output, &mut Vec::new());
+            assert_eq!(status, Status::Complete);
+            assert_eq!(text(counting.written), "1\n---\n2\n---\n3\n");
+            counting.sent
+        };
+        assert_eq!(sent(false), 1);
+        // Once for each, and once at the end.
+        assert_eq!(sent(true), 4);
+    }
+
+    #[test]
     fn a_filter_picks_from_the_version_as_it_does_from_the_facts() {
         let version = env!("CARGO_PKG_VERSION");
-        // Before the subcommand or after it.
+        // Before the subcommand, after it, or some of each.
         for arguments in [
             ["version", "-q", ".version", "-r"],
             ["-r", "-q", ".version", "version"],
+            ["-q", ".version", "version", "-r"],
+            ["-r", "version", "-q", ".version"],
         ] {
             let (status, printed, complaints) = ran(&arguments, facts());
             assert_eq!(status, Status::Complete);
@@ -478,7 +597,12 @@ mod tests {
             Arguments::parse_from(["hostfacts", "-q", "limit(100000000; repeat(.kernel))"]);
         let mut complaints = Vec::new();
         let mut gone = Broken(ErrorKind::BrokenPipe);
-        let status = run(&arguments, || Ok(facts()), &mut gone, &mut complaints);
+        let status = run(
+            &arguments,
+            || Ok(facts()),
+            unwatched(&mut gone),
+            &mut complaints,
+        );
         assert_eq!(status, Status::ReaderLeft);
         assert!(complaints.is_empty());
     }
@@ -489,7 +613,7 @@ mod tests {
         let arguments = Arguments::parse_from(["hostfacts", "version", "-o", "json"]);
         let (mut output, mut complaints) = (Vec::new(), Vec::new());
         let never = || -> Result<Facts, Error> { panic!("the facts were gathered") };
-        let status = run(&arguments, never, &mut output, &mut complaints);
+        let status = run(&arguments, never, unwatched(&mut output), &mut complaints);
 
         assert_eq!(status, Status::Complete);
         let printed: serde_json::Value = serde_json::from_str(&text(output)).unwrap();
@@ -503,7 +627,12 @@ mod tests {
         let arguments = Arguments::parse_from(["hostfacts"]);
         let mut complaints = Vec::new();
         let mut gone = Broken(ErrorKind::BrokenPipe);
-        let status = run(&arguments, || Ok(facts()), &mut gone, &mut complaints);
+        let status = run(
+            &arguments,
+            || Ok(facts()),
+            unwatched(&mut gone),
+            &mut complaints,
+        );
         assert_eq!(status, Status::ReaderLeft);
         assert!(complaints.is_empty());
     }
@@ -514,7 +643,12 @@ mod tests {
             let arguments = Arguments::parse_from(arguments);
             let mut complaints = Vec::new();
             let mut full = Broken(ErrorKind::StorageFull);
-            let status = run(&arguments, || Ok(facts()), &mut full, &mut complaints);
+            let status = run(
+                &arguments,
+                || Ok(facts()),
+                unwatched(&mut full),
+                &mut complaints,
+            );
             assert_eq!(status, Status::NotWritten);
             let complaint = text(complaints);
             assert!(
@@ -529,7 +663,12 @@ mod tests {
         let arguments = Arguments::parse_from(["hostfacts"]);
         let mut output = Vec::new();
         let mut deaf = Broken(ErrorKind::BrokenPipe);
-        let status = run(&arguments, || Ok(facts_in_part()), &mut output, &mut deaf);
+        let status = run(
+            &arguments,
+            || Ok(facts_in_part()),
+            unwatched(&mut output),
+            &mut deaf,
+        );
         assert_eq!(status, Status::SomeFactsMissing);
         assert!(!output.is_empty());
     }

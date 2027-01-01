@@ -60,16 +60,25 @@ major=$(hostfacts -r -q .os.release.major)
 With `-r`, what's printed is lines for a shell, with no `---` between them, so
 it isn't YAML to read back.
 
+A fact that isn't there is picked out as `null`, and that's still success.
+`-e`, or `--exit-status`, makes the status 6 when the last thing picked out is
+`null` or `false`, or nothing is picked out at all, so a script can tell:
+
+```
+if major=$(hostfacts -e -r -q .os.release.major); then
+```
+
 A filter can't reach past what it's given. It has no `env` or `$ENV` to read
-the environment, no `now` or `localtime` to read the clock and the timezone, no
-`halt` to end the program, and no `input` to read anything more, so what it
-gives depends on the facts alone.
+the environment, no `now`, `localtime` or `strptime` to read the clock and the
+timezone, no `halt` to end the program, and no `input` to read anything more,
+so what it gives depends on the facts alone. What it picks out can be lists and
+objects up to 20 deep, one in another.
 
 The filters are run by [jaq](https://github.com/01mf02/jaq), which differs
 from jq in some smaller ways that its own page lists.
 
 `hostfacts version` prints the version, the commit it was built from, the Rust
-compiler that built it, and when. It takes `-o`, `-q` and `-r` too, so
+compiler that built it, and when. It takes `-o`, `-q`, `-r` and `-e` too, so
 `hostfacts version -r -q .commit` prints the commit alone.
 
 Its exit status says how it went:
@@ -82,6 +91,7 @@ Its exit status says how it went:
 | 3 | Some facts couldn't be gathered, and the rest were printed. |
 | 4 | What was asked for couldn't be written out. |
 | 5 | The filter failed on these facts. |
+| 6 | With `--exit-status`, the filter picked out nothing, or `null` or `false` last. |
 | 141 | Whatever was reading stopped before the end. |
 
 ## Using the library

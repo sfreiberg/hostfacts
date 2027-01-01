@@ -15,10 +15,13 @@ doc = false
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 hostfacts.workspace = true
-jaq-core = "3.2.0"
-jaq-json = { version = "2.0.4", features = ["serde"] }
+# Exactly these versions of the three that run filters, so a build can't take
+# a later one with something new for a filter to call. A test lists what
+# these let it call.
+jaq-core = "=3.2.0"
+jaq-json = { version = "=2.0.4", features = ["serde"] }
 # Every part of it, as its list of what a filter can call is only there whole.
-jaq-std = "3.0.5"
+jaq-std = "=3.0.5"
 log = "0.4.35"
 serde = "1.0.230"
 # Only what writes YAML. Reading it is for the tests.

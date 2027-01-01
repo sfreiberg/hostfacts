@@ -148,18 +148,34 @@ fn a_filter_cannot_read_the_environment_it_runs_in() {
 
 #[test]
 fn a_filter_picks_from_the_version_too() {
-    let output = hostfacts(&["version", "-q", ".version", "-r"]);
+    // With the filter before the subcommand, and how to print it after.
+    let output = hostfacts(&["-q", ".version", "version", "-r"]);
     assert!(output.status.success());
     assert_eq!(printed(&output), format!("{}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn the_status_says_a_fact_is_not_there_when_asked_to() {
+    let missing = hostfacts(&["version", "-e", "-r", "-q", ".nothing"]);
+    assert_eq!(missing.status.code(), Some(6));
+    assert_eq!(printed(&missing), "null\n");
+    assert!(
+        hostfacts(&["version", "-e", "-q", ".version"])
+            .status
+            .success()
+    );
+    // It's about a filter, and refused without one.
+    assert_eq!(hostfacts(&["-e"]).status.code(), Some(2));
 }
 
 #[test]
 fn what_a_filter_says_while_it_runs_is_heard() {
     let output = hostfacts(&["-q", ".kernel | debug | length"]);
     assert!(output.status.success());
-    // The kernel's name goes to whoever's watching, and its length is printed.
+    // The kernel's name goes to whoever's watching, marked as jq marks it,
+    // and its length is printed.
     let heard = String::from_utf8_lossy(&output.stderr);
-    assert!(heard.contains(&kernel()), "{heard}");
+    assert_eq!(heard, format!("[\"DEBUG:\",\"{}\"]\n", kernel()));
     assert_eq!(printed(&output), format!("{}\n", kernel().len()));
 }
 
@@ -195,6 +211,7 @@ fn it_says_how_it_is_used() {
         "  0  everything asked",
         "  2  the arguments or the filter",
         "  5  the filter failed",
+        "  6  with --exit-status",
         "  3  some facts",
         "141  whatever",
     ] {
@@ -202,7 +219,9 @@ fn it_says_how_it_is_used() {
     }
     assert!(help.contains("Usage: hostfacts"), "{help}");
     assert!(
-        help.contains("-q, --query <FILTER>") && help.contains("--raw-output"),
+        help.contains("-q, --query <FILTER>")
+            && help.contains("-r, --raw-output")
+            && help.contains("-e, --exit-status"),
         "{help}"
     );
     // And what else it can be asked for.
