@@ -196,11 +196,14 @@ fn it_says_what_build_it_is() {
 #[test]
 fn a_command_it_does_not_have_is_refused() {
     // It's taken for a filter, and there's no filter by that name either.
-    let output = hostfacts(&["no-such-command"]);
+    let output = hostfacts(&["nosuchcommand"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     let complaint = String::from_utf8_lossy(&output.stderr);
-    assert!(complaint.contains("no-such-command"), "{complaint}");
+    assert!(
+        complaint.contains("there's no filter called `nosuchcommand`"),
+        "{complaint}"
+    );
 }
 
 #[test]
