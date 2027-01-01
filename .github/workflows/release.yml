@@ -160,7 +160,9 @@ jobs:
         with:
           envs: CARGO_TERM_COLOR VERSION COMMIT
           cache-after-prepare: true
-          prepare: /usr/sbin/pkg_add rust git-base
+          # Git needs a newer version of something the system comes with,
+          # which is only replaced when that's asked for.
+          prepare: /usr/sbin/pkg_add -uu rust git-base
           run: |
             git config --global --add safe.directory "$PWD"
             cargo build --release --locked -p hostfacts-cli
