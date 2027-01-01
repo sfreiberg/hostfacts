@@ -1,6 +1,6 @@
 //! Writes the facts out, as YAML or as JSON.
 
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 
 use clap::ValueEnum;
 use serde::Serialize;
@@ -23,30 +23,63 @@ pub(crate) fn write(
     output.flush()
 }
 
-/// Writes one of the things a filter picked out, after those before it as
-/// `jq` does. `place` is how many came before.
+/// Where what's asked for is printed.
+pub(crate) struct Output<'a, W> {
+    pub(crate) to: &'a mut W,
+    /// Whether somebody is watching it, at a terminal, and so sees each thing
+    /// a filter picks out as it's picked.
+    pub(crate) watched: bool,
+}
+
+/// Writes what a filter picks out, each thing after the last as `jq` does.
 ///
 /// In YAML, a line of dashes comes between them, which is how YAML tells one
 /// from the next. With `raw`, text is written as it is and there are no
 /// dashes: what's written is lines for a shell to take, not YAML to read back.
 ///
-/// Nothing is pushed on to whatever is reading, as the next may follow at
-/// once. Whoever writes the last does that.
-pub(crate) fn write_picked(
-    picked: &Value,
-    place: usize,
+/// Somebody watching sees each at once. Otherwise they're gathered up and
+/// sent on when there's enough of them, and not in a piece for each.
+pub(crate) struct PickedWriter<'a, W: Write> {
+    to: BufWriter<&'a mut W>,
+    watched: bool,
     format: Format,
     raw: bool,
-    output: &mut impl Write,
-) -> io::Result<()> {
-    let text = match picked {
-        Value::String(text) if raw => format!("{text}\n"),
-        picked if format == Format::Yaml && !raw && place > 0 => {
-            format!("---\n{}", rendered(picked, format)?)
+    /// Whether anything has been written, which the next then comes after.
+    begun: bool,
+}
+
+impl<'a, W: Write> PickedWriter<'a, W> {
+    pub(crate) fn new(output: Output<'a, W>, format: Format, raw: bool) -> Self {
+        Self {
+            to: BufWriter::new(output.to),
+            watched: output.watched,
+            format,
+            raw,
+            begun: false,
         }
-        picked => rendered(picked, format)?,
-    };
-    output.write_all(text.as_bytes())
+    }
+
+    /// Writes the next thing picked out.
+    pub(crate) fn write(&mut self, picked: &Value) -> io::Result<()> {
+        let text = match picked {
+            Value::String(text) if self.raw => format!("{text}\n"),
+            picked if self.begun && self.format == Format::Yaml && !self.raw => {
+                format!("---\n{}", rendered(picked, self.format)?)
+            }
+            picked => rendered(picked, self.format)?,
+        };
+        self.to.write_all(text.as_bytes())?;
+        self.begun = true;
+        if self.watched {
+            self.to.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Sends on whatever was written and hasn't been yet.
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
 }
 
 /// Something as a format writes it, ending with a new line.
@@ -180,11 +213,18 @@ mod tests {
 
     /// What's written for everything a filter picked out.
     fn each(picked: &[Value], format: Format, raw: bool) -> String {
-        let mut output = Vec::new();
-        for (place, picked) in picked.iter().enumerate() {
-            write_picked(picked, place, format, raw, &mut output).unwrap();
+        let mut written = Vec::new();
+        let output = Output {
+            to: &mut written,
+            watched: false,
+        };
+        let mut writer = PickedWriter::new(output, format, raw);
+        for picked in picked {
+            writer.write(picked).unwrap();
         }
-        String::from_utf8(output).unwrap()
+        writer.finish().unwrap();
+        drop(writer);
+        String::from_utf8(written).unwrap()
     }
 
     #[test]
@@ -238,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn one_thing_picked_out_is_one_write_and_is_not_pushed_on() {
+    fn what_is_picked_out_is_sent_on_at_once_only_to_somebody_watching() {
         /// Counts how many times it's written to and pushed on.
         #[derive(Default)]
         struct Counted {
@@ -255,10 +295,25 @@ mod tests {
                 Ok(())
             }
         }
-        let mut output = Counted::default();
-        write_picked(&json!({ "a": [1, 2] }), 1, Format::Yaml, false, &mut output).unwrap();
-        write_picked(&json!("text"), 2, Format::Json, true, &mut output).unwrap();
-        assert_eq!((output.writes, output.flushes), (2, 0));
+        /// How often it's written to and pushed on for two things picked
+        /// out and the end of them.
+        fn counted(watched: bool) -> (usize, usize) {
+            let mut counted = Counted::default();
+            let output = Output {
+                to: &mut counted,
+                watched,
+            };
+            let mut writer = PickedWriter::new(output, Format::Yaml, false);
+            writer.write(&json!({ "a": [1, 2] })).unwrap();
+            writer.write(&json!("text")).unwrap();
+            writer.finish().unwrap();
+            drop(writer);
+            (counted.writes, counted.flushes)
+        }
+        // Each is one piece, sent on as it's written, and once more at the end.
+        assert_eq!(counted(true), (2, 3));
+        // Nobody watching gets them all together.
+        assert_eq!(counted(false), (1, 1));
     }
 
     #[test]

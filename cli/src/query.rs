@@ -5,16 +5,19 @@
 //! can't read the environment it runs in, the clock or the timezone, and it
 //! can't end the program. What it gives depends on the facts alone.
 
+mod json;
+pub(crate) mod logger;
+
 use std::fmt;
-use std::io::Write;
 
 use jaq_core::load::parse::Def;
 use jaq_core::load::{Arena, File, Lexer, Loader};
-use jaq_core::{Compiler, Ctx, Native, ValX, Vars, compile, data, load};
-use jaq_json::{Num, Val};
+use jaq_core::{Compiler, Ctx, Exn, Native, ValX, Vars, compile, data, load};
+use jaq_json::Val;
 use serde::{Deserialize, Serialize};
-use serde_json::{Number, Value};
+use serde_json::Value;
 
+pub(crate) use self::json::{MOST_DEPTH, USUAL_DEPTH};
 use crate::status::Status;
 
 /// What a filter works on: JSON values, and nothing kept between them.
@@ -35,7 +38,7 @@ const WITHHELD: [&str; 7] = [
 ];
 
 /// Filters jq has that the library doesn't, written in jq's own language.
-const MORE_OF_JQ: &str = include_str!("defs.jq");
+const MORE_OF_JQ: &str = include_str!("query/defs.jq");
 
 /// The filter that picks out everything, which is what no filter means.
 const EVERYTHING: &str = ".";
@@ -43,15 +46,6 @@ const EVERYTHING: &str = ".";
 /// The most of an error that's shown. The library quotes whatever a filter
 /// couldn't use, which can be every fact there is.
 const MOST_SAID: usize = 200;
-
-/// How deep the lists and objects a filter picks out may be, one in another,
-/// unless another depth is asked for. The facts are a third as deep, and
-/// what's far deeper is a filter gone wrong.
-pub(crate) const USUAL_DEPTH: u16 = 20;
-
-/// The deepest that can be asked for. What's picked out is gone into one list
-/// or object inside another, and far deeper than this there's no room to.
-pub(crate) const MOST_DEPTH: u16 = 100;
 
 /// Why a filter gave no more results.
 #[derive(Debug, PartialEq, Eq)]
@@ -90,7 +84,7 @@ impl Filter {
     /// Reads a filter, which takes no facts, so one that makes no sense is
     /// found out before any are gathered.
     pub(crate) fn compile(code: &str) -> Result<Self, Error> {
-        let code = if says_nothing(code) { EVERYTHING } else { code };
+        let code = if is_blank(code) { EVERYTHING } else { code };
         // What a filter can call by name, such as `keys`, `select` and `map`:
         // some written in jq's own language, and some built in.
         let definitions = jaq_core::defs()
@@ -118,29 +112,30 @@ impl Filter {
     /// it's picked, which can be nothing, one thing or no end of them. A
     /// failure is the last thing given, as jq stops at one. So is picking out
     /// lists and objects more than `depth` deep.
+    ///
+    /// It can't be run at all over something that can't be JSON.
     pub(crate) fn run(
         &self,
         filtered: &impl Serialize,
         depth: u16,
-    ) -> impl Iterator<Item = Result<Value, Error>> + '_ {
+    ) -> Result<impl Iterator<Item = Result<Value, Error>> + '_, Error> {
         // It goes in as the JSON it would be printed as, in the same order.
-        let input = serde_json::to_value(filtered).and_then(Val::deserialize);
+        let input = serde_json::to_value(filtered)
+            .and_then(Val::deserialize)
+            .map_err(|not_json| {
+                Error::Failed(format!("what it was given can't be JSON: {not_json}"))
+            })?;
         let context = Ctx::<Data>::new(&self.compiled.lut, Vars::new([]));
-        let mut results = input.map(|input| self.compiled.id.run((context, input)));
+        let mut results = self.compiled.id.run((context, input));
         let mut failed = false;
-        std::iter::from_fn(move || {
+        Ok(std::iter::from_fn(move || {
             if failed {
                 return None;
             }
-            let outcome = match &mut results {
-                Ok(results) => outcome(results.next()?, depth),
-                Err(not_json) => Err(Error::Failed(format!(
-                    "what it was given can't be JSON: {not_json}"
-                ))),
-            };
+            let outcome = outcome(results.next()?, depth);
             failed = outcome.is_err();
             Some(outcome)
-        })
+        }))
     }
 }
 
@@ -153,30 +148,24 @@ fn more_of_jq() -> impl Iterator<Item = Def<&'static str>> {
 
 /// Whether a filter is nothing but space and comments, which jq takes to mean
 /// everything. The library says what a comment is, as it does for the rest.
-fn says_nothing(code: &str) -> bool {
+fn is_blank(code: &str) -> bool {
     Lexer::new(code).lex().is_ok_and(|words| words.is_empty())
 }
 
 /// What came of one step of a filter, as what's printed or why it stopped.
 fn outcome(result: ValX<'_, Val>, depth: u16) -> Result<Value, Error> {
-    let stopped = match result {
-        Ok(picked) => {
-            let json = json(&picked, depth);
-            if json.is_err() {
-                // It may be too deep to take apart, which is done one inside
-                // another. It's left as it is, as the program is about to end.
-                std::mem::forget(picked);
-            }
-            return json.map_err(Error::Failed);
-        }
-        Err(stopped) => stopped,
-    };
+    let picked = result.map_err(|stopped| Error::Failed(why_stopped(stopped)))?;
+    json::from_picked(picked, depth).map_err(Error::Failed)
+}
+
+/// Why a filter stopped, in its own words if it has any.
+fn why_stopped(stopped: Exn<'_, Val>) -> String {
     match stopped.get_err() {
-        Ok(error) => Err(Error::Failed(shortened(&text_of(&error.into_val())))),
+        Ok(error) => shortened(&text_of(&error.into_val())),
         // The only other way to stop is one the library keeps to itself, so
         // this is a fault in it. Carrying on would print less than was asked
         // for and call it everything.
-        Err(_) => Err(Error::Failed("it stopped without saying why".to_string())),
+        Err(_) => "it stopped without saying why".to_string(),
     }
 }
 
@@ -193,90 +182,6 @@ fn shortened(text: &str) -> String {
     match text.char_indices().nth(MOST_SAID) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),
-    }
-}
-
-/// Why something picked out can't be written, when it's how deep it goes.
-const TOO_DEEP: &str = "what it picked out goes deeper in lists and objects than `--max-depth`";
-
-/// What a filter picked out, as JSON, or why it can't be. A filter's values
-/// are nearly JSON's, and a number that isn't is turned into what jq prints
-/// for it.
-///
-/// `deeper` is how many more lists and objects may be gone into.
-fn json(picked: &Val, deeper: u16) -> Result<Value, String> {
-    let inside = |part: &Val| match deeper.checked_sub(1) {
-        Some(deeper) => json(part, deeper),
-        None => Err(TOO_DEEP.to_string()),
-    };
-    Ok(match picked {
-        Val::Null => Value::Null,
-        Val::Bool(truth) => Value::Bool(*truth),
-        Val::Num(number) => json_number(number),
-        Val::TStr(text) | Val::BStr(text) => {
-            Value::String(String::from_utf8_lossy(text).into_owned())
-        }
-        Val::Arr(items) => Value::Array(items.iter().map(inside).collect::<Result<_, _>>()?),
-        Val::Obj(parts) => {
-            let named = parts
-                .iter()
-                .map(|(name, part)| Ok((json_name(name)?, inside(part)?)));
-            Value::Object(named.collect::<Result<_, String>>()?)
-        }
-    })
-}
-
-/// JSON names things with text. jq refuses a name that's anything else, and
-/// so does this, as two names could otherwise come out the same.
-fn json_name(name: &Val) -> Result<String, String> {
-    match name {
-        Val::TStr(text) => Ok(String::from_utf8_lossy(text).into_owned()),
-        other => Err(format!(
-            "`{}` is used as a name, and only text can be",
-            shortened(&other.to_string())
-        )),
-    }
-}
-
-fn json_number(number: &Num) -> Value {
-    match number {
-        Num::Int(whole) => Value::from(*whole),
-        Num::Float(float) => json_float(*float),
-        // A whole number of any size, and a decimal, both from their digits.
-        Num::BigInt(big) => json_digits(&big.to_string()),
-        Num::Dec(decimal) => json_digits(decimal),
-    }
-}
-
-/// A number from its digits: exactly, if it's a whole number of up to 64 bits,
-/// and otherwise as near as a float comes.
-fn json_digits(digits: &str) -> Value {
-    let whole = digits.parse::<i64>().map(Value::from);
-    let larger = || digits.parse::<u64>().map(Value::from);
-    let float = || digits.parse::<f64>().map_or(Value::Null, json_float);
-    whole.or_else(|_| larger()).unwrap_or_else(|_| float())
-}
-
-/// A float as jq prints one. JSON has no way to write what isn't a number or
-/// has no end, so the first is nothing and the second is the largest there is.
-/// A whole number that fits in 64 bits is written without a decimal point, as
-/// `4 / 2` is 2.
-fn json_float(float: f64) -> Value {
-    /// One more than the largest `i64` and `u64`, which are both floats.
-    const PAST_I64: f64 = 9_223_372_036_854_775_808.0;
-    const PAST_U64: f64 = 18_446_744_073_709_551_616.0;
-
-    if float.is_nan() {
-        return Value::Null;
-    }
-    let finite = float.clamp(f64::MIN, f64::MAX);
-    let whole = finite.fract() == 0.0;
-    if whole && (-PAST_I64..PAST_I64).contains(&finite) {
-        Value::from(finite as i64)
-    } else if whole && (PAST_I64..PAST_U64).contains(&finite) {
-        Value::from(finite as u64)
-    } else {
-        Number::from_f64(finite).map_or(Value::Null, Value::Number)
     }
 }
 
@@ -320,49 +225,6 @@ fn undefined(errors: &compile::Errors<&str, ()>) -> String {
     problems.collect::<Vec<_>>().join(", and ")
 }
 
-/// Lets a filter's `debug` and `stderr` be heard, as jq says them. The library
-/// says them through a logger, and nothing hears them otherwise.
-///
-/// They go straight to standard error as they're said. A logger is the whole
-/// program's, and a filter with no end can say them without end, so they
-/// aren't kept to be handed on.
-pub(crate) fn hear_filters() {
-    /// Where the library's own messages come from. Nothing else that logs is
-    /// listened to, or it would be printed among the complaints.
-    const FROM_FILTERS: &str = "jaq";
-
-    struct ToStandardError;
-
-    impl log::Log for ToStandardError {
-        fn enabled(&self, about: &log::Metadata<'_>) -> bool {
-            about.target().starts_with(FROM_FILTERS)
-        }
-
-        fn log(&self, message: &log::Record<'_>) {
-            if !self.enabled(message.metadata()) {
-                return;
-            }
-            let said = message.args();
-            let mut errors = std::io::stderr();
-            // `debug` is said at one level, marked as jq marks it, and
-            // `stderr` at another, as it is. If nothing is listening, there's
-            // nobody to tell.
-            let _ = match message.level() {
-                log::Level::Debug => writeln!(errors, r#"["DEBUG:",{said}]"#),
-                _ => write!(errors, "{said}"),
-            };
-        }
-
-        fn flush(&self) {}
-    }
-
-    static LISTENER: ToStandardError = ToStandardError;
-    // It can only be set once, and once is all it's asked.
-    if log::set_logger(&LISTENER).is_ok() {
-        log::set_max_level(log::LevelFilter::Debug);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -388,7 +250,7 @@ mod tests {
     /// Everything a filter picks out of the facts, or why it stopped.
     fn run(filter: &str) -> Result<Vec<Value>, Error> {
         Filter::compile(filter)?
-            .run(&facts(), USUAL_DEPTH)
+            .run(&facts(), USUAL_DEPTH)?
             .collect()
     }
 
@@ -548,87 +410,16 @@ mod tests {
     }
 
     #[test]
-    fn what_is_picked_out_can_only_be_so_deep() {
-        let nested = |deep: u32| format!("reduce range({deep}) as $i (1; [.])");
-        let run = |filter: &str, depth: u16| -> Result<Vec<Value>, Error> {
-            Filter::compile(filter)?.run(&facts(), depth).collect()
-        };
-        let too_deep = Err(Error::Failed(TOO_DEEP.to_string()));
-
-        assert_eq!(run(&nested(2), USUAL_DEPTH), Ok(vec![json!([[1]])]));
-        assert!(run(&nested(20), USUAL_DEPTH).is_ok());
-        assert_eq!(run(&nested(21), USUAL_DEPTH), too_deep);
-        assert_eq!(run("reduce range(21) as $i (1; {a: .})", 20), too_deep);
-        // As deep as is asked for, and no deeper.
-        assert_eq!(run(&nested(2), 1), too_deep);
-        assert_eq!(run(".kernel", 0), Ok(vec![json!("Linux")]));
-        assert_eq!(run(".os", 0), too_deep);
-        assert!(run(&nested(100), MOST_DEPTH).is_ok());
-        // Far deeper than could be gone into, or taken apart.
-        assert_eq!(run(&nested(1_000_000), MOST_DEPTH), too_deep);
-    }
-
-    #[test]
     fn results_come_one_at_a_time_so_a_filter_with_no_end_can_be_left() {
         // Far more than is taken, so a filter that ran to its end would be noticed.
         let filter = Filter::compile("limit(100000000; repeat(.kernel))").unwrap();
         let first: Vec<Value> = filter
             .run(&facts(), USUAL_DEPTH)
+            .unwrap()
             .take(3)
             .map(Result::unwrap)
             .collect();
         assert_eq!(first, [json!("Linux"), json!("Linux"), json!("Linux")]);
-    }
-
-    #[test]
-    fn numbers_are_written_as_jq_writes_them() {
-        // A whole number has no decimal point, however it was worked out.
-        assert_eq!(picked("4 / 2"), [json!(2)]);
-        assert_eq!(
-            picked(".memory.system.total_bytes / 1073741824"),
-            [json!(8)]
-        );
-        assert_eq!(picked("1 / 4"), [json!(0.25)]);
-        assert_eq!(picked("-3.0"), [json!(-3)]);
-        // However large, if 64 bits hold it.
-        assert_eq!(picked("pow(2; 53)"), [json!(9_007_199_254_740_992_u64)]);
-        assert_eq!(picked("pow(2; 62)"), [json!(4_611_686_018_427_387_904_u64)]);
-        assert_eq!(picked("-pow(2; 63)"), [json!(i64::MIN)]);
-        assert_eq!(picked("pow(2; 63)"), [json!(9_223_372_036_854_775_808_u64)]);
-        assert_eq!(picked("pow(2; 64)"), [json!(18_446_744_073_709_551_616.0)]);
-        // One too large for a machine's word is still every digit of itself.
-        assert_eq!(
-            picked("18446744073709551615"),
-            [json!(18_446_744_073_709_551_615_u64)]
-        );
-        assert_eq!(
-            picked(".memory.system.total_bytes"),
-            [json!(8_589_934_592_u64)]
-        );
-        // What JSON can't write: not a number, and no end.
-        assert_eq!(picked("nan"), [json!(null)]);
-        assert_eq!(picked("infinite"), [json!(f64::MAX)]);
-        assert_eq!(picked("-infinite"), [json!(f64::MIN)]);
-    }
-
-    #[test]
-    fn a_name_that_is_not_text_is_refused_as_jq_refuses_it() {
-        let failed = run(r#"{(1): "a", "1": "b"}"#).unwrap_err();
-        assert_eq!(
-            failed,
-            Error::Failed("`1` is used as a name, and only text can be".to_string())
-        );
-        // Wherever in what's picked out it is.
-        assert!(matches!(run("[{(true): 1}]"), Err(Error::Failed(_))));
-        // A name that's every fact is cut short.
-        let Err(Error::Failed(long)) = run("{(.): 1}") else {
-            panic!("every fact was taken as a name");
-        };
-        assert!(long.chars().count() < MOST_SAID + 60, "{long}");
-        assert!(
-            long.ends_with("…` is used as a name, and only text can be"),
-            "{long}"
-        );
     }
 
     #[test]
@@ -739,7 +530,7 @@ mod tests {
         // What was picked out before it is kept, and nothing after it is run,
         // which here would never end.
         let filter = Filter::compile(r#".kernel, error("later"), repeat(.os)"#).unwrap();
-        let results: Vec<_> = filter.run(&facts(), USUAL_DEPTH).collect();
+        let results: Vec<_> = filter.run(&facts(), USUAL_DEPTH).unwrap().collect();
         assert_eq!(
             results,
             [Ok(json!("Linux")), Err(Error::Failed("later".to_string()))]
@@ -772,11 +563,13 @@ mod tests {
         let kernel: Vec<_> = Filter::compile(".kernel")
             .unwrap()
             .run(&facts, USUAL_DEPTH)
+            .unwrap()
             .collect();
         assert_eq!(kernel, [Ok(json!(facts.kernel))]);
         let count: Vec<_> = Filter::compile(".processors.count")
             .unwrap()
             .run(&facts, USUAL_DEPTH)
+            .unwrap()
             .collect();
         assert_eq!(count, [Ok(json!(facts.processors.count))]);
     }

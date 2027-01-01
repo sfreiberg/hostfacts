@@ -2,19 +2,19 @@
 
 mod output;
 mod query;
+mod show;
 mod status;
 mod version;
 
-use std::io::{self, BufWriter, ErrorKind, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use hostfacts::Facts;
-use serde::Serialize;
-use serde_json::Value;
 
-use crate::output::Format;
+use crate::output::{Format, Output};
 use crate::query::Filter;
+use crate::show::{Picking, Showing, complain, show};
 use crate::status::Status;
 use crate::version::BuildInfo;
 
@@ -83,22 +83,45 @@ enum Command {
     Version,
 }
 
+impl Arguments {
+    /// How to show what's asked for, or what's wrong with how it was asked.
+    fn showing(&self) -> Result<Showing, String> {
+        let picking = match &self.query {
+            // A filter that can't be read is refused before anything else is
+            // done, as any other argument would be.
+            Some(code) => Some(Picking {
+                filter: Filter::compile(code).map_err(|unreadable| unreadable.to_string())?,
+                raw: self.raw_output,
+                exit_status: self.exit_status,
+                max_depth: self.max_depth,
+            }),
+            // This is checked here and not as the arguments are read, where
+            // one given before `version` and the other after it would be
+            // taken apart.
+            None if self.raw_output || self.exit_status => {
+                return Err(NEEDS_A_FILTER.to_string());
+            }
+            None => None,
+        };
+        Ok(Showing {
+            format: self.output,
+            picking,
+        })
+    }
+}
+
+/// What's said of an option that's about a filter when there's no filter.
+const NEEDS_A_FILTER: &str = "`--raw-output` and `--exit-status` are about what a filter picks \
+                              out, and need one given with `--query`";
+
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    query::hear_filters();
+    query::logger::install();
     let output = Output {
         watched: io::stdout().is_terminal(),
         to: &mut io::stdout(),
     };
     run(&arguments, hostfacts::gather, output, &mut io::stderr()).into()
-}
-
-/// Where what's asked for is printed.
-struct Output<'a, W> {
-    to: &'a mut W,
-    /// Whether somebody is watching it, at a terminal, and so sees each thing
-    /// a filter picks out as it's picked.
-    watched: bool,
 }
 
 /// Does what the arguments ask, printing to `output` and saying what went
@@ -110,33 +133,26 @@ fn run(
     output: Output<'_, impl Write>,
     complaints: &mut impl Write,
 ) -> Status {
-    // These are checked here and not as the arguments are read, where one
-    // given before `version` and the other after it would be taken apart.
-    if arguments.query.is_none() && (arguments.raw_output || arguments.exit_status) {
-        let problem = "`--raw-output` and `--exit-status` are about what a filter picks out, \
-                       and need one given with `--query`";
-        complain(complaints, problem);
-        return Status::BadArguments;
-    }
-    // A filter that can't be read is refused before anything else is done, as
-    // any other argument would be.
-    let filter = match arguments.query.as_deref().map(Filter::compile).transpose() {
-        Ok(filter) => filter,
-        Err(unreadable) => {
-            complain(complaints, &unreadable.to_string());
-            return unreadable.status();
+    let showing = match arguments.showing() {
+        Ok(showing) => showing,
+        Err(problem) => {
+            complain(complaints, &problem);
+            return Status::BadArguments;
         }
     };
-    let showing = Showing {
-        filter: filter.as_ref(),
-        format: arguments.output,
-        raw: arguments.raw_output,
-        judged: arguments.exit_status,
-        depth: arguments.max_depth,
-    };
-    if arguments.command == Some(Command::Version) {
-        return show(&BuildInfo::current(), showing, output, complaints);
+    match arguments.command {
+        Some(Command::Version) => show(&BuildInfo::current(), &showing, output, complaints),
+        None => show_facts(gather, &showing, output, complaints),
     }
+}
+
+/// Gathers the facts and prints them, or what a filter picks out of them.
+fn show_facts(
+    gather: impl FnOnce() -> Result<Facts, hostfacts::Error>,
+    showing: &Showing,
+    output: Output<'_, impl Write>,
+    complaints: &mut impl Write,
+) -> Status {
     let facts = match gather() {
         Ok(facts) => facts,
         Err(error) => {
@@ -154,103 +170,11 @@ fn run(
     }
 }
 
-/// How to show something: all of it or what a filter picks out, and in what
-/// format.
-#[derive(Clone, Copy)]
-struct Showing<'a> {
-    filter: Option<&'a Filter>,
-    format: Format,
-    /// Whether text a filter picks out is printed as it is.
-    raw: bool,
-    /// Whether the status says if a filter picked out nothing to speak of.
-    judged: bool,
-    /// How deep the lists and objects a filter picks out may be.
-    depth: u16,
-}
-
-/// Prints something to `output`, or what a filter picks out of it, and gives
-/// the status to exit with.
-fn show(
-    shown: &impl Serialize,
-    showing: Showing<'_>,
-    output: Output<'_, impl Write>,
-    complaints: &mut impl Write,
-) -> Status {
-    match showing.filter {
-        Some(filter) => {
-            let results = filter.run(shown, showing.depth);
-            show_picked(results, showing, output, complaints)
-        }
-        None => status_of(output::write(shown, showing.format, output.to), complaints),
-    }
-}
-
-/// Prints each thing a filter picked out as it's picked, so that a reader who
-/// has enough can stop a filter that has no end.
-fn show_picked(
-    results: impl Iterator<Item = Result<Value, query::Error>>,
-    showing: Showing<'_>,
-    output: Output<'_, impl Write>,
-    complaints: &mut impl Write,
-) -> Status {
-    // Somebody watching sees each at once. Otherwise they're gathered up and
-    // sent on when there's enough of them, and not in a piece for each.
-    let mut buffered = BufWriter::new(output.to);
-    // Whether the last thing picked out was something, as `jq` has it.
-    let mut something = false;
-    for (place, result) in results.enumerate() {
-        let value = match result {
-            Ok(value) => value,
-            Err(failed) => {
-                // What was picked out before the failure stays printed, as
-                // with `jq`, and is sent on before the failure is said.
-                let sent = status_of(buffered.flush(), complaints);
-                complain(complaints, &failed.to_string());
-                return if sent == Status::Complete {
-                    failed.status()
-                } else {
-                    sent
-                };
-            }
-        };
-        let mut written =
-            output::write_picked(&value, place, showing.format, showing.raw, &mut buffered);
-        if output.watched {
-            written = written.and_then(|()| buffered.flush());
-        }
-        if written.is_err() {
-            return status_of(written, complaints);
-        }
-        something = !matches!(value, Value::Null | Value::Bool(false));
-    }
-    match status_of(buffered.flush(), complaints) {
-        Status::Complete if showing.judged && !something => Status::NothingPicked,
-        status => status,
-    }
-}
-
-/// The status for how writing something out went.
-fn status_of(written: io::Result<()>, complaints: &mut impl Write) -> Status {
-    match written {
-        Ok(()) => Status::Complete,
-        // Whatever was reading has gone, as `head` does once it has enough.
-        // That's nothing to complain of, but not everything was read.
-        Err(error) if error.kind() == ErrorKind::BrokenPipe => Status::ReaderLeft,
-        Err(error) => {
-            complain(complaints, &format!("writing it out: {error}"));
-            Status::NotWritten
-        }
-    }
-}
-
-/// Says what went wrong. If nothing is listening, there's nobody to tell.
-fn complain(complaints: &mut impl Write, problem: &str) {
-    let _ = writeln!(complaints, "hostfacts: {problem}");
-}
-
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
+    use std::io::ErrorKind;
+
     use hostfacts::{Error, Fqdn};
 
     use super::*;
