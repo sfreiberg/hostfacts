@@ -18,6 +18,8 @@ compile_error!("hostfacts is written for Linux, macOS, Windows, FreeBSD and NetB
 // Each system answers in its own module, and all of them the same questions.
 #[cfg(any(target_os = "freebsd", target_os = "netbsd"))]
 mod bsd;
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
+mod bsd_mounts;
 #[cfg(target_os = "freebsd")]
 mod freebsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -28,10 +30,10 @@ mod leases;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
-mod mount_table;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
+mod mount_rules;
 #[cfg(unix)]
-mod mounts;
+mod mount_space;
 #[cfg(target_os = "netbsd")]
 mod netbsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -42,8 +44,6 @@ mod route_socket;
 mod sysctl;
 #[cfg(unix)]
 mod unix;
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
-mod unlisted_mounts;
 #[cfg(windows)]
 mod windows;
 
@@ -252,7 +252,8 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         privacy: platform::privacy_addresses(interfaces.as_deref().unwrap_or_default()),
     };
     // The same goes for a host that won't list what it has mounted.
-    let mountpoints = match platform::mountpoints() {
+    let mounts = platform::mounts();
+    let mountpoints = match mounts.mountpoints {
         Some(Ok(mountpoints)) => Some(mountpoints),
         Some(Err(why)) => {
             errors.push(Error::Mountpoints(why));
@@ -284,7 +285,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         ),
         dmi: dmi(),
         mountpoints,
-        filesystems: platform::filesystems(),
+        filesystems: mounts.filesystems,
         services: platform::services(),
         errors,
     })

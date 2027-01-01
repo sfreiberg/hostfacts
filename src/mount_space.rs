@@ -1,19 +1,31 @@
-//! What Linux, a Mac and the BSDs say of their mounts the same way, which is
-//! facter's way.
+//! How much a filesystem holds and how full it is, said as facter says it,
+//! on Linux, a Mac and the BSDs.
 
-use crate::mountpoints::Space;
+use crate::Space;
 
-/// How much a filesystem holds and how full it is, from its sizes in bytes.
-/// `whole` is what `used_bytes` is a part of, for how full it is.
-pub(crate) fn space(size_bytes: u64, available_bytes: u64, used_bytes: u64, whole: u64) -> Space {
-    Space {
-        size_bytes,
-        available_bytes,
-        used_bytes,
-        capacity: capacity(used_bytes, whole),
-        size: for_people(size_bytes),
-        available: for_people(available_bytes),
-        used: for_people(used_bytes),
+/// What a filesystem holds, in bytes.
+pub(crate) struct Usage {
+    pub(crate) size_bytes: u64,
+    /// What's free to whoever isn't root.
+    pub(crate) available_bytes: u64,
+    pub(crate) used_bytes: u64,
+    /// What `used_bytes` is a part of, for how full it is. facter takes one
+    /// thing for it on a Mac and another elsewhere.
+    pub(crate) out_of: u64,
+}
+
+impl Usage {
+    /// The same in bytes, worded for people, and as how full it is.
+    pub(crate) fn space(&self) -> Space {
+        Space {
+            size_bytes: self.size_bytes,
+            available_bytes: self.available_bytes,
+            used_bytes: self.used_bytes,
+            capacity: capacity(self.used_bytes, self.out_of),
+            size: for_people(self.size_bytes),
+            available: for_people(self.available_bytes),
+            used: for_people(self.used_bytes),
+        }
     }
 }
 
@@ -86,7 +98,13 @@ mod tests {
 
     #[test]
     fn the_sizes_are_given_in_bytes_and_for_people() {
-        let space = space(4096, 1024, 3072, 4096);
+        let usage = Usage {
+            size_bytes: 4096,
+            available_bytes: 1024,
+            used_bytes: 3072,
+            out_of: 4096,
+        };
+        let space = usage.space();
         assert_eq!(space.size_bytes, 4096);
         assert_eq!(space.available_bytes, 1024);
         assert_eq!(space.used_bytes, 3072);

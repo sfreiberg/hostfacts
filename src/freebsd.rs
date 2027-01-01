@@ -1,51 +1,54 @@
 //! FreeBSD.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
-use crate::mount_table::Options;
+use crate::Processors;
+use crate::bsd_mounts::bit;
+use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
 use crate::unix::Topology;
-use crate::{Mountpoint, Processors};
 
-pub(crate) use crate::bsd::{dhcp_servers, filesystems};
+pub(crate) use crate::bsd::dhcp_servers;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "FreeBSD";
 
 /// What's set on FreeBSD's mounts, as facter words each.
-const MOUNT_OPTIONS: &Options = &[
-    (libc::MNT_RDONLY as u64, "read-only"),
-    (libc::MNT_SYNCHRONOUS as u64, "synchronous"),
-    (libc::MNT_NOEXEC as u64, "noexec"),
-    (libc::MNT_NOSUID as u64, "nosuid"),
-    (libc::MNT_NFS4ACLS as u64, "nfsv4acls"),
-    (libc::MNT_UNION as u64, "union"),
-    (libc::MNT_ASYNC as u64, "asynchronous"),
-    (libc::MNT_EXPORTED as u64, "exported"),
-    (libc::MNT_LOCAL, "local"),
-    (libc::MNT_USER, "user"),
-    (libc::MNT_QUOTA, "quotas"),
-    (libc::MNT_ROOTFS, "rootfs"),
-    (libc::MNT_NOATIME as u64, "noatime"),
-    (libc::MNT_SOFTDEP as u64, "soft-updates"),
-    (libc::MNT_IGNORE, "ignore"),
-    (libc::MNT_GJOURNAL as u64, "gjournal"),
-    (libc::MNT_MULTILABEL as u64, "multilabel"),
-    (libc::MNT_ACLS as u64, "acls"),
-    (libc::MNT_AUTOMOUNTED, "automounted"),
-    (libc::MNT_VERIFIED, "verified"),
-    (libc::MNT_UNTRUSTED, "untrusted"),
-];
+fn mount_options() -> Vec<(u64, &'static str)> {
+    vec![
+        (bit(libc::MNT_RDONLY), "read-only"),
+        (bit(libc::MNT_SYNCHRONOUS), "synchronous"),
+        (bit(libc::MNT_NOEXEC), "noexec"),
+        (bit(libc::MNT_NOSUID), "nosuid"),
+        (bit(libc::MNT_NFS4ACLS), "nfsv4acls"),
+        (bit(libc::MNT_UNION), "union"),
+        (bit(libc::MNT_ASYNC), "asynchronous"),
+        (bit(libc::MNT_EXPORTED), "exported"),
+        (bit(libc::MNT_LOCAL), "local"),
+        (bit(libc::MNT_USER), "user"),
+        (bit(libc::MNT_QUOTA), "quotas"),
+        (bit(libc::MNT_ROOTFS), "rootfs"),
+        (bit(libc::MNT_NOATIME), "noatime"),
+        (bit(libc::MNT_SOFTDEP), "soft-updates"),
+        (bit(libc::MNT_IGNORE), "ignore"),
+        (bit(libc::MNT_GJOURNAL), "gjournal"),
+        (bit(libc::MNT_MULTILABEL), "multilabel"),
+        (bit(libc::MNT_ACLS), "acls"),
+        (bit(libc::MNT_AUTOMOUNTED), "automounted"),
+        (bit(libc::MNT_VERIFIED), "verified"),
+        (bit(libc::MNT_UNTRUSTED), "untrusted"),
+    ]
+}
 
-/// What's mounted, by path, or why it couldn't be listed.
-pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, String>> {
-    let listed = crate::fsstat::listed(crate::bsd::how_full);
-    Some(listed.map(|listed| crate::bsd::mountpoints(listed, MOUNT_OPTIONS)))
+/// What's mounted.
+pub(crate) fn mounts() -> Mounts {
+    let listed = crate::fsstat::listed(crate::mount_rules::how_full);
+    crate::bsd::mounts(listed, &mount_options())
 }
 
 pub(crate) fn os() -> Os {

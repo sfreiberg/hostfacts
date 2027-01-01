@@ -1,6 +1,19 @@
 //! The filesystems a host has mounted.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
+
+/// What a system says of its mounts.
+pub(crate) struct Mounts {
+    pub(crate) mountpoints: Listing,
+    /// The filesystems it can mount or has mounted, with commas between.
+    pub(crate) filesystems: Option<String>,
+}
+
+/// What's mounted, by path, or why it couldn't be listed. A system whose
+/// mounts aren't read has none to give.
+pub(crate) type Listing = Option<Result<BTreeMap<String, Mountpoint>, String>>;
 
 /// A filesystem that's mounted, which the facts list under the path it's
 /// mounted at.

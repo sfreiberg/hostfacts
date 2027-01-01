@@ -2,7 +2,6 @@
 
 mod interfaces;
 
-use std::collections::BTreeMap;
 use std::ptr;
 
 use sysinfo::System;
@@ -12,8 +11,9 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
 
+use crate::mountpoints::Mounts;
 use crate::os::{self, Os, Release, Windows};
-use crate::{Mountpoint, Processors, said};
+use crate::{Processors, said};
 
 pub(crate) use interfaces::{dhcp_servers, privacy_addresses, route_interface};
 
@@ -238,14 +238,12 @@ fn record_count(mut records: &[u8]) -> usize {
     count
 }
 
-/// Windows' volumes aren't read yet.
-pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, String>> {
-    None
-}
-
-/// Nor which filesystems it can mount.
-pub(crate) fn filesystems() -> Option<String> {
-    None
+/// Windows' volumes aren't read yet, nor which filesystems it can mount.
+pub(crate) fn mounts() -> Mounts {
+    Mounts {
+        mountpoints: None,
+        filesystems: None,
+    }
 }
 
 /// The services Windows has installed. Drivers are left out.

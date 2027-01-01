@@ -4,34 +4,45 @@
 use std::collections::BTreeMap;
 
 use crate::Mountpoint;
-use crate::linux::space::Asker;
-use crate::unlisted_mounts::unlisted;
+use crate::linux::space::Spaces;
+use crate::mount_rules::unlisted;
+use crate::mountpoints::{Listing, Mounts};
 
 /// What the kernel calls the root's device where nothing in `/dev` has the
 /// name.
 const ROOT: &str = "/dev/root";
 
-/// What's mounted, by path, or why it couldn't be listed.
-pub(crate) fn mountpoints() -> Option<Result<BTreeMap<String, Mountpoint>, String>> {
+/// What's mounted, and the filesystems the kernel can mount from a disk.
+pub(crate) fn mounts() -> Mounts {
+    Mounts {
+        mountpoints: mountpoints(),
+        filesystems: filesystems(),
+    }
+}
+
+fn mountpoints() -> Listing {
     let table = std::fs::read("/proc/self/mounts").map_err(|error| error.to_string());
     Some(table.map(|table| {
         // A name that isn't text still leaves the others readable.
-        let table = String::from_utf8_lossy(&table);
-        let root = root_device();
-        let mut asker = Asker::new();
-        let mounted = table
-            .lines()
-            .filter_map(|line| mounted(line, root.as_deref(), &mut asker));
-        // Where one is mounted over another, the later is the one that's there.
-        mounted.collect()
+        listed(&String::from_utf8_lossy(&table), root_device().as_deref())
     }))
 }
 
+/// The mounts to list, by path, from the kernel's list of them. `root` is the
+/// device the kernel was started from, if it was told one.
+fn listed(table: &str, root: Option<&str>) -> BTreeMap<String, Mountpoint> {
+    let mut spaces = Spaces::new();
+    let mounted = table
+        .lines()
+        .filter_map(|line| mounted(line, root, &mut spaces));
+    // Where one is mounted over another, the later is the one that's there.
+    mounted.collect()
+}
+
 /// One line of the kernel's list, such as
-/// `/dev/sda1 /boot ext4 rw,relatime 0 0`, as a mount to list. `root` is the
-/// device the kernel was started from, if it was told one, and `asker` finds
-/// how full each is.
-fn mounted(line: &str, root: Option<&str>, asker: &mut Asker) -> Option<(String, Mountpoint)> {
+/// `/dev/sda1 /boot ext4 rw,relatime 0 0`, as a mount to list, with how full
+/// it is from `spaces`.
+fn mounted(line: &str, root: Option<&str>, spaces: &mut Spaces) -> Option<(String, Mountpoint)> {
     let mut fields = line.split(' ');
     let device = unescaped(fields.next()?);
     let path = unescaped(fields.next()?);
@@ -45,7 +56,7 @@ fn mounted(line: &str, root: Option<&str>, asker: &mut Asker) -> Option<(String,
             Some(root) if device == ROOT => root.to_string(),
             _ => device,
         },
-        space: asker.space_of(&path),
+        space: spaces.at(&path),
         filesystem,
         options,
     };
@@ -91,7 +102,7 @@ fn unescaped(written: &str) -> String {
 }
 
 /// The filesystems the kernel can mount from a disk, such as `ext4,xfs`.
-pub(crate) fn filesystems() -> Option<String> {
+fn filesystems() -> Option<String> {
     let known = std::fs::read_to_string("/proc/filesystems").ok()?;
     crate::said(Some(on_disks(&known)))
 }
@@ -117,7 +128,7 @@ mod tests {
     /// One line of the kernel's list as a mount, asking this host how full
     /// what's at its path is.
     fn read(line: &str, root: Option<&str>) -> Option<(String, Mountpoint)> {
-        mounted(line, root, &mut Asker::new())
+        mounted(line, root, &mut Spaces::new())
     }
 
     #[test]
@@ -161,6 +172,15 @@ mod tests {
         assert_eq!(named_root("ro root=PARTUUID=0a1b-02"), None);
         assert_eq!(named_root("ro quiet"), None);
         assert_eq!(named_root("ro root= quiet"), None);
+    }
+
+    #[test]
+    fn a_mount_over_another_is_the_one_listed() {
+        let table = "/dev/sda2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sdb1 / xfs ro 0 0\n";
+        let listed = listed(table, None);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed["/"].device, "/dev/sdb1");
+        assert_eq!(listed["/"].filesystem, "xfs");
     }
 
     #[test]

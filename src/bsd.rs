@@ -1,13 +1,12 @@
 //! What FreeBSD and NetBSD answer the same way.
 
-use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
+use crate::bsd_mounts::{self, Listed, Options};
 use crate::leases::{Folders, Kept};
-use crate::mount_table::{self, Listed, Options};
+use crate::mount_rules::unlisted;
+use crate::mountpoints::Mounts;
 use crate::os::Os;
-use crate::unlisted_mounts::unlisted;
-use crate::{Mountpoint, Space, mounts};
 
 /// The system's release is its kernel's, such as `14.1-RELEASE` or `10.0`.
 pub(crate) fn os(kernel: &str, kernelrelease: Option<&str>) -> Os {
@@ -22,25 +21,20 @@ pub(crate) fn os(kernel: &str, kernelrelease: Option<&str>) -> Os {
     }
 }
 
-/// The mounts to list, by path, from those the kernel lists. facter reads
-/// these as it reads Linux's, so the kernel's own are left out.
-pub(crate) fn mountpoints(listed: Vec<Listed>, options: &Options) -> BTreeMap<String, Mountpoint> {
-    let kept = listed
-        .into_iter()
-        .filter(|mount| !unlisted(&mount.path, &mount.filesystem));
-    mount_table::mountpoints(kept, options)
-}
-
-/// How full a mount is, as facter works it out here and on Linux: what's used
-/// is all that isn't free, out of that and what whoever isn't root could use.
-pub(crate) fn how_full(size: u64, free: u64, available: u64) -> Space {
-    let used = size.saturating_sub(free);
-    mounts::space(size, available, used, used.saturating_add(available))
-}
-
-/// Neither says which filesystems it can mount, as in facter.
-pub(crate) fn filesystems() -> Option<String> {
-    None
+/// What's mounted, from the mounts the kernel lists. facter reads these as it
+/// reads Linux's, so the kernel's own are left out. Neither system says which
+/// filesystems it can mount, as in facter.
+pub(crate) fn mounts(listed: Result<Vec<Listed>, String>, options: &Options) -> Mounts {
+    let mountpoints = listed.map(|listed| {
+        let kept = listed
+            .into_iter()
+            .filter(|mount| !unlisted(&mount.path, &mount.filesystem));
+        bsd_mounts::mountpoints(kept, options)
+    });
+    Mounts {
+        mountpoints: Some(mountpoints),
+        filesystems: None,
+    }
 }
 
 /// Finds the DHCP server an interface's address came from, from the leases
@@ -64,17 +58,21 @@ mod tests {
             device: "device".to_string(),
             filesystem: filesystem.to_string(),
             flags: 0x1,
-            space: how_full(1000, 400, 300),
+            space: crate::mount_rules::how_full(1000, 400, 300),
         };
         let kernels = vec![listed("/", "ufs"), listed("/proc", "procfs")];
-        let mountpoints = mountpoints(kernels, &[(0x1, "read-only")]);
+        let mounts = mounts(Ok(kernels), &[(0x1, "read-only")]);
+        let mountpoints = mounts.mountpoints.unwrap().unwrap();
         assert_eq!(mountpoints.len(), 1);
-        let root = &mountpoints["/"];
-        assert_eq!(root.options, ["read-only"]);
-        let space = &root.space;
-        assert_eq!((space.size_bytes, space.available_bytes), (1000, 300));
-        assert_eq!(space.used_bytes, 600);
-        assert_eq!(space.capacity, "66.67%");
+        assert_eq!(mountpoints["/"].options, ["read-only"]);
+        assert_eq!(mountpoints["/"].space.used_bytes, 600);
+        assert_eq!(mounts.filesystems, None);
+    }
+
+    #[test]
+    fn mounts_that_could_not_be_listed_say_why() {
+        let mounts = mounts(Err("not today".to_string()), &[]);
+        assert_eq!(mounts.mountpoints, Some(Err("not today".to_string())));
     }
 
     #[test]

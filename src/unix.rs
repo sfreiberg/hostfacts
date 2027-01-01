@@ -79,10 +79,10 @@ pub(crate) fn interface_name(index: u32) -> Option<String> {
     crate::said(Some(name.to_string_lossy().into_owned()))
 }
 
-/// A size or a count as wide as any of these systems keeps one, whichever way
-/// this one does. They differ in how wide one is, and some keep what can't be
-/// less than nothing as a number that can, which is then nothing.
-pub(crate) fn wide(number: impl TryInto<u64>) -> u64 {
+/// A size or a count as a number that can't be less than nothing, whichever
+/// way this system keeps it. They differ in how wide one is, and some keep it
+/// as a number that can be less than nothing, which is then taken as nothing.
+pub(crate) fn unsigned(number: impl TryInto<u64>) -> u64 {
     number.try_into().unwrap_or(0)
 }
 

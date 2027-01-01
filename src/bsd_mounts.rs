@@ -19,6 +19,15 @@ pub(crate) struct Listed {
 /// What each bit set on a mount is called, in the order they're said.
 pub(crate) type Options = [(u64, &'static str)];
 
+/// One of the bits set on a mount, as the number a mount's are kept in. `libc`
+/// keeps some in fewer bits than that, and as numbers that can be less than
+/// nothing, where the highest bit makes one so.
+pub(crate) fn bit(flag: impl Into<i128>) -> u64 {
+    let flag: i128 = flag.into();
+    let highest_of_32 = if flag < 0 { 1 << 32 } else { 0 };
+    (flag + highest_of_32) as u64
+}
+
 /// The mounts the kernel lists, by path, with what's set on each in words.
 pub(crate) fn mountpoints(
     listed: impl IntoIterator<Item = Listed>,
@@ -76,9 +85,18 @@ pub(crate) fn text(field: &[c_char]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mounts;
 
     const OPTIONS: &Options = &[(0x1, "read-only"), (0x8, "nosuid"), (0x1000, "local")];
+
+    fn space() -> Space {
+        let usage = crate::mount_space::Usage {
+            size_bytes: 1000,
+            available_bytes: 300,
+            used_bytes: 400,
+            out_of: 1000,
+        };
+        usage.space()
+    }
 
     fn listed(path: &str, flags: u64) -> Listed {
         Listed {
@@ -86,7 +104,7 @@ mod tests {
             device: format!("device of {path}"),
             filesystem: "ufs".to_string(),
             flags,
-            space: mounts::space(1000, 300, 400, 1000),
+            space: space(),
         }
     }
 
@@ -100,8 +118,18 @@ mod tests {
         assert_eq!(root.device, "device of /");
         assert_eq!(root.filesystem, "ufs");
         assert_eq!(root.options, ["read-only", "local"]);
-        assert_eq!(root.space.capacity, "40.00%");
+        assert_eq!(root.space, space());
         assert!(mountpoints["/home"].options.is_empty());
+    }
+
+    #[test]
+    fn a_bit_is_the_same_bit_however_libc_keeps_it() {
+        assert_eq!(bit(0x1000_i32), 0x1000);
+        assert_eq!(bit(0x1000_u64), 0x1000);
+        assert_eq!(bit(0x8000_0000_u32), 0x8000_0000);
+        // The highest of 32 bits, kept as a number less than nothing.
+        assert_eq!(bit(i32::MIN), 0x8000_0000);
+        assert_eq!(bit(1_u64 << 40), 1 << 40);
     }
 
     #[test]
