@@ -13,7 +13,7 @@ fn facts() -> Facts {
 
 /// What a tool prints, in English and without the space around it, or nothing
 /// if this host doesn't have the tool.
-fn said(program: &str, arguments: &[&str]) -> Option<String> {
+fn output_of(program: &str, arguments: &[&str]) -> Option<String> {
     let run = Command::new(program)
         .args(arguments)
         .env("LC_ALL", "C")
@@ -60,14 +60,16 @@ fn the_host_is_known_by_its_primary_interface() {
 #[test]
 fn every_address_is_in_the_network_it_says() {
     for (name, interface) in facts().networking.interfaces.unwrap() {
-        let bindings = [interface.bindings, interface.bindings6];
-        for binding in bindings.into_iter().flatten().flatten() {
-            let address: std::net::IpAddr = binding.address.parse().unwrap();
-            let network: std::net::IpAddr = binding.network.parse().unwrap();
-            let netmask: std::net::IpAddr = binding.netmask.parse().unwrap();
-            assert_eq!(address.is_ipv4(), network.is_ipv4(), "{name}");
-            assert_eq!(address.is_ipv4(), netmask.is_ipv4(), "{name}");
-            assert_eq!(address.is_ipv6(), binding.scope6.is_some(), "{name}");
+        for binding in interface.bindings.into_iter().flatten() {
+            let mask = u32::from(binding.netmask);
+            let network = u32::from(binding.address) & mask;
+            assert_eq!(u32::from(binding.network), network, "{name}");
+        }
+        for binding in interface.bindings6.into_iter().flatten() {
+            let mask = u128::from(binding.netmask);
+            let network = u128::from(binding.address) & mask;
+            assert_eq!(u128::from(binding.network), network, "{name}");
+            assert!(!binding.scope6.is_empty(), "{name}");
         }
     }
 }
@@ -79,7 +81,9 @@ mod unix {
     #[test]
     fn the_kernel_is_what_uname_says() {
         let facts = facts();
-        let (Some(kernel), Some(release)) = (said("uname", &["-s"]), said("uname", &["-r"])) else {
+        let (Some(kernel), Some(release)) =
+            (output_of("uname", &["-s"]), output_of("uname", &["-r"]))
+        else {
             return;
         };
         assert_eq!(facts.kernel, kernel);
@@ -88,7 +92,7 @@ mod unix {
 
     #[test]
     fn the_architecture_is_what_uname_says_spelled_one_way() {
-        let Some(machine) = said("uname", &["-m"]) else {
+        let Some(machine) = output_of("uname", &["-m"]) else {
             return;
         };
         let expected = match machine.as_str() {
@@ -101,7 +105,7 @@ mod unix {
 
     #[test]
     fn the_hostname_is_the_systems_short_name() {
-        let Some(hostname) = said("hostname", &[]) else {
+        let Some(hostname) = output_of("hostname", &[]) else {
             return;
         };
         let short = hostname.to_lowercase();
@@ -124,7 +128,7 @@ mod linux {
 
     #[test]
     fn processors_are_made_up_as_lscpu_says() {
-        let Some(printed) = said("lscpu", &[]) else {
+        let Some(printed) = output_of("lscpu", &[]) else {
             return;
         };
         let processors = facts().processors;
@@ -181,7 +185,7 @@ mod linux {
     #[test]
     fn the_primary_interface_has_the_default_route() {
         // Such as `default via 10.0.0.1 dev eth0 proto dhcp metric 100`.
-        let Some(routes) = said("ip", &["route", "show", "default"]) else {
+        let Some(routes) = output_of("ip", &["route", "show", "default"]) else {
             return;
         };
         let Some(route) = routes.lines().next() else {
@@ -202,7 +206,6 @@ mod linux {
             let Some(server) = interface.known_by.dhcp else {
                 continue;
             };
-            let server: std::net::Ipv4Addr = server.parse().unwrap();
             assert!(
                 !server.is_loopback() && !server.is_unspecified(),
                 "{server} for {name}"
@@ -221,7 +224,7 @@ mod linux {
         let interfaces = facts().networking.interfaces.unwrap();
         for lease in leases.filter_map(Result::ok) {
             let number = lease.file_name().to_string_lossy().into_owned();
-            let Some(links) = said("ip", &["-o", "link", "show"]) else {
+            let Some(links) = output_of("ip", &["-o", "link", "show"]) else {
                 return;
             };
             // Such as `2: eth0: <BROADCAST,...`.
@@ -234,13 +237,17 @@ mod linux {
             let server = kept
                 .lines()
                 .find_map(|line| line.strip_prefix("SERVER_ADDRESS="));
-            assert_eq!(interfaces[name].known_by.dhcp.as_deref(), server, "{name}");
+            let found = interfaces[name]
+                .known_by
+                .dhcp
+                .map(|server| server.to_string());
+            assert_eq!(found.as_deref(), server, "{name}");
         }
     }
 
     #[test]
     fn each_interface_has_the_addresses_ip_lists() {
-        let Some(listed) = said("ip", &["-o", "addr", "show"]) else {
+        let Some(listed) = output_of("ip", &["-o", "addr", "show"]) else {
             return;
         };
         // Such as `2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0`.
@@ -248,11 +255,9 @@ mod linux {
         for line in listed.lines() {
             let words: Vec<&str> = line.split_whitespace().collect();
             let (name, address) = (words[1], words[3].split('/').next().unwrap());
-            let interface = &interfaces[name];
-            let bindings = [&interface.bindings, &interface.bindings6];
-            let mut all = bindings.into_iter().flatten().flatten();
+            let address: std::net::IpAddr = address.parse().unwrap();
             assert!(
-                all.any(|binding| binding.address == address),
+                interfaces[name].addresses().any(|has| has == address),
                 "{address} on {name}"
             );
         }
@@ -291,7 +296,7 @@ mod macos {
     use super::*;
 
     fn sysctl(name: &str) -> usize {
-        said("sysctl", &["-n", name]).unwrap().parse().unwrap()
+        output_of("sysctl", &["-n", name]).unwrap().parse().unwrap()
     }
 
     #[test]
@@ -299,15 +304,15 @@ mod macos {
         let macosx = facts().os.macosx.unwrap();
         assert_eq!(
             Some(macosx.version.unwrap().full),
-            said("sw_vers", &["-productVersion"])
+            output_of("sw_vers", &["-productVersion"])
         );
-        assert_eq!(macosx.build, said("sw_vers", &["-buildVersion"]));
+        assert_eq!(macosx.build, output_of("sw_vers", &["-buildVersion"]));
     }
 
     #[test]
     fn the_release_is_darwins() {
         let release = facts().os.release.unwrap();
-        assert_eq!(Some(release.full), said("uname", &["-r"]));
+        assert_eq!(Some(release.full), output_of("uname", &["-r"]));
     }
 
     #[test]
@@ -317,7 +322,7 @@ mod macos {
         assert_eq!(processors.physicalcount, Some(sysctl("hw.physicalcpu_max")));
         assert_eq!(processors.cores, Some(sysctl("machdep.cpu.core_count")));
         assert_eq!(processors.models.len(), processors.count);
-        let brand = said("sysctl", &["-n", "machdep.cpu.brand_string"]);
+        let brand = output_of("sysctl", &["-n", "machdep.cpu.brand_string"]);
         assert_eq!(processors.models.first().cloned(), brand);
     }
 
@@ -332,7 +337,8 @@ mod macos {
             let expected =
                 (!server.is_empty() && interface.known_by.ip.is_some()).then_some(server);
             // Loopback is never asked about, and never has one.
-            assert_eq!(interface.known_by.dhcp, expected, "{name}");
+            let found = interface.known_by.dhcp.map(|server| server.to_string());
+            assert_eq!(found, expected, "{name}");
         }
     }
 
@@ -340,7 +346,7 @@ mod macos {
     fn the_primary_interface_is_as_ifconfig_describes_it() {
         let networking = facts().networking;
         let primary = networking.primary.unwrap();
-        let described = said("ifconfig", &[&primary]).unwrap();
+        let described = output_of("ifconfig", &[&primary]).unwrap();
         let known_by = networking.known_by;
         if let Some(ip) = known_by.ip {
             assert!(
@@ -369,7 +375,7 @@ mod windows {
 
     /// What a PowerShell command prints, a line for each thing.
     fn powershell(command: &str) -> Vec<String> {
-        let printed = said("powershell", &["-NoProfile", "-Command", command]).unwrap();
+        let printed = output_of("powershell", &["-NoProfile", "-Command", command]).unwrap();
         printed
             .lines()
             .map(|line| line.trim().to_lowercase())
@@ -380,7 +386,7 @@ mod windows {
     fn the_kernel_release_is_in_what_ver_says() {
         // Such as `Microsoft Windows [Version 10.0.20348.2700]`.
         let release = facts().kernelrelease.unwrap();
-        let ver = said("cmd", &["/c", "ver"]).unwrap();
+        let ver = output_of("cmd", &["/c", "ver"]).unwrap();
         assert!(ver.contains(&release), "{release} in {ver}");
     }
 
@@ -454,7 +460,8 @@ mod windows {
         };
         let networking = facts().networking;
         assert_eq!(networking.primary.unwrap().to_lowercase(), *interface);
-        assert_eq!(networking.known_by.ip.as_deref(), Some(address.as_str()));
+        let sends_from = networking.known_by.ip.map(|ip| ip.to_string());
+        assert_eq!(sends_from.as_deref(), Some(address.as_str()));
     }
 
     #[test]
@@ -478,7 +485,7 @@ mod windows {
     #[test]
     fn a_dhcp_server_is_one_ipconfig_names() {
         // Such as `   DHCP Server . . . . . . . . . . . : 10.0.0.1`.
-        let listed = said("ipconfig", &["/all"]).unwrap();
+        let listed = output_of("ipconfig", &["/all"]).unwrap();
         let servers: Vec<&str> = listed
             .lines()
             .filter(|line| line.trim_start().starts_with("DHCP Server"))
@@ -489,6 +496,7 @@ mod windows {
         let found: Vec<String> = interfaces
             .into_values()
             .filter_map(|interface| interface.known_by.dhcp)
+            .map(|server| server.to_string())
             .collect();
         for server in &found {
             assert!(
@@ -511,9 +519,9 @@ mod windows {
     #[test]
     fn the_primary_interfaces_address_is_one_ipconfig_lists() {
         let known_by = facts().networking.known_by;
-        let listed = said("ipconfig", &[]).unwrap();
+        let listed = output_of("ipconfig", &[]).unwrap();
         if let Some(ip) = known_by.ip {
-            assert!(listed.contains(&ip), "{ip} in {listed}");
+            assert!(listed.contains(&ip.to_string()), "{ip} in {listed}");
         }
     }
 

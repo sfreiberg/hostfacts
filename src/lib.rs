@@ -15,6 +15,8 @@ mod os;
 compile_error!("hostfacts is written for Linux, macOS, Windows, FreeBSD and NetBSD");
 
 // Each system answers in its own module, and all of them the same questions.
+#[cfg(any(target_os = "freebsd", target_os = "netbsd"))]
+mod bsd;
 #[cfg(target_os = "freebsd")]
 mod freebsd;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
@@ -48,7 +50,7 @@ use std::fmt;
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
-pub use networking::{Binding, Interface, KnownBy, Networking, short_name};
+pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
 
 /// Why facts couldn't be gathered.
@@ -199,22 +201,16 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
     let mut errors = Vec::new();
     // A host that won't list its interfaces still has its other facts, and says
     // so, as one with no addresses would look the same.
-    let networks = Networks::new_with_refreshed_list()
-        .map_err(|error| errors.push(Error(format!("listing the interfaces: {error}"))))
-        .ok();
-    let interfaces: Option<Vec<networking::Listed<'_>>> = networks.as_ref().map(|networks| {
-        let listed = networks.iter().map(|(name, data)| networking::Listed {
-            name: name.to_string_lossy().into_owned(),
-            mac: data.mac_address(),
-            mtu: data.mtu(),
-            networks: data.ip_networks(),
-        });
-        listed.collect()
-    });
+    let networks = match Networks::new_with_refreshed_list() {
+        Ok(networks) => Some(networks),
+        Err(error) => {
+            errors.push(Error(format!("listing the interfaces: {error}")));
+            None
+        }
+    };
+    let interfaces = networks.as_ref().map(listed_interfaces);
     let kernelrelease = platform::kernel_release();
     let kernelversion = kernelrelease.as_deref().and_then(os::kernel_version);
-    let board = Motherboard::new().ok();
-    let product = |value: Result<String, sysinfo::Error>| said(value.ok());
 
     Ok(Facts {
         kernel: platform::KERNEL,
@@ -229,21 +225,39 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             },
         },
         networking: networking::gather(interfaces, hostname, canonical, platform::dhcp_server),
-        dmi: Dmi {
-            manufacturer: product(sysinfo::Product::vendor_name()),
-            product: Product {
-                name: product(sysinfo::Product::name()),
-                serial_number: product(sysinfo::Product::serial_number()),
-                uuid: product(sysinfo::Product::uuid()),
-            },
-            board: Board {
-                manufacturer: said(board.as_ref().and_then(Motherboard::vendor_name)),
-                product: said(board.as_ref().and_then(Motherboard::name)),
-            },
-        },
+        dmi: dmi(),
         services: platform::services(),
         errors,
     })
+}
+
+/// Each interface as the system lists it.
+fn listed_interfaces(networks: &Networks) -> Vec<networking::Listed<'_>> {
+    let listed = networks.iter().map(|(name, data)| networking::Listed {
+        name: name.to_string_lossy().into_owned(),
+        mac: data.mac_address(),
+        mtu: data.mtu(),
+        networks: data.ip_networks(),
+    });
+    listed.collect()
+}
+
+/// What the host's maker recorded of it and of its board.
+fn dmi() -> Dmi {
+    let product = |value: Result<String, sysinfo::Error>| said(value.ok());
+    let board = Motherboard::new().ok();
+    Dmi {
+        manufacturer: product(sysinfo::Product::vendor_name()),
+        product: Product {
+            name: product(sysinfo::Product::name()),
+            serial_number: product(sysinfo::Product::serial_number()),
+            uuid: product(sysinfo::Product::uuid()),
+        },
+        board: Board {
+            manufacturer: said(board.as_ref().and_then(Motherboard::vendor_name)),
+            product: said(board.as_ref().and_then(Motherboard::name)),
+        },
+    }
 }
 
 #[cfg(test)]

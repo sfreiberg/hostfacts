@@ -1,28 +1,18 @@
 //! FreeBSD.
 
-use std::net::Ipv4Addr;
-
 use sysinfo::System;
 
 use crate::Processors;
 use crate::os::Os;
 use crate::unix::Topology;
 
+pub(crate) use crate::bsd::dhcp_server;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
 pub(crate) const KERNEL: &str = "FreeBSD";
 
-/// The system's release is its kernel's, such as `14.1-RELEASE`.
 pub(crate) fn os(kernelrelease: Option<&str>) -> Os {
-    Os {
-        name: KERNEL.to_string(),
-        family: KERNEL.to_string(),
-        release: kernelrelease.and_then(crate::unix::release),
-        architecture: Some(crate::unix::architecture()),
-        distro: None,
-        macosx: None,
-        windows: None,
-    }
+    crate::bsd::os(KERNEL, kernelrelease)
 }
 
 /// The kernel says how many threads each core has. It only says how many
@@ -34,12 +24,6 @@ pub(crate) fn processors(system: &System) -> Processors {
         ..Topology::default()
     };
     crate::unix::processors(system, topology)
-}
-
-/// The DHCP server an interface's address came from, from the leases `dhclient`
-/// or `dhcpcd` keeps.
-pub(crate) fn dhcp_server(interface: &str, _addresses: &[Ipv4Addr]) -> Option<Ipv4Addr> {
-    crate::leases::server(interface, &["/var/db/"], &["/var/db/dhcpcd/"])
 }
 
 #[cfg(test)]
@@ -62,10 +46,5 @@ mod tests {
         let mut system = System::new().unwrap();
         system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
         assert!(processors(&system).threads.unwrap() >= 1);
-    }
-
-    #[test]
-    fn an_interface_that_is_not_there_has_no_dhcp_server() {
-        assert_eq!(dhcp_server("no-such-interface", &[]), None);
     }
 }

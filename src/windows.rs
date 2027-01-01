@@ -50,7 +50,7 @@ pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
     let build = recorded("CurrentBuildNumber").and_then(|build| build.parse().ok());
     let product = recorded("ProductName");
     let server = recorded("InstallationType").is_some_and(|kind| kind.starts_with("Server"));
-    let release = release(product.as_deref(), server, build);
+    let release = release_name(product.as_deref(), server, build);
     Os {
         name: KERNEL.to_string(),
         family: KERNEL.to_string(),
@@ -78,20 +78,20 @@ fn whole(release: &str) -> Release {
 /// `2012 R2`, and the version of one for people, such as 11. A server says its
 /// year in its name, or its build does where the name has none. The others are
 /// only told apart by their build, as Windows 11 records itself as Windows 10.
-fn release(product: Option<&str>, server: bool, build: Option<u32>) -> Option<String> {
-    let mut words = product.unwrap_or_default().split_whitespace();
-    let named = words.any(|word| word == "Server");
-    if named || server {
-        let numbered = |word: &&str| word.starts_with(|first: char| first.is_ascii_digit());
-        if let Some(year) = words.next().filter(numbered) {
-            let second = words.next().filter(|word| *word == "R2");
-            return Some(
-                second.map_or_else(|| year.to_string(), |second| format!("{year} {second}")),
-            );
-        }
-        return since(&SERVERS, build?);
+fn release_name(product: Option<&str>, server: bool, build: Option<u32>) -> Option<String> {
+    let words: Vec<&str> = product.unwrap_or_default().split_whitespace().collect();
+    let named = words.iter().position(|word| *word == "Server");
+    if named.is_none() && !server {
+        return since(&CLIENTS, build?);
     }
-    since(&CLIENTS, build?)
+    // The year, where the name has one, is the word after `Server`.
+    let after_server = named.map_or(&[][..], |named| &words[named + 1..]);
+    let numbered = |word: &&&str| word.starts_with(|first: char| first.is_ascii_digit());
+    match after_server.first().filter(numbered) {
+        Some(year) if after_server.get(1) == Some(&"R2") => Some(format!("{year} R2")),
+        Some(year) => Some((*year).to_string()),
+        None => since(&SERVERS, build?),
+    }
 }
 
 /// The newest release that a build is no older than.
@@ -214,11 +214,11 @@ fn sockets() -> Option<usize> {
     }
     let bytes: Vec<u8> = buffer.iter().flat_map(|word| word.to_ne_bytes()).collect();
     let records = bytes.get(..length as usize)?;
-    Some(counted(records)).filter(|sockets| *sockets > 0)
+    Some(record_count(records)).filter(|sockets| *sockets > 0)
 }
 
 /// How many records there are, each saying its own length in its second number.
-fn counted(mut records: &[u8]) -> usize {
+fn record_count(mut records: &[u8]) -> usize {
     let mut count = 0;
     while let Some(size) = records.get(4..8) {
         let size = u32::from_ne_bytes([size[0], size[1], size[2], size[3]]) as usize;
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_servers_release_is_its_year() {
-        let of = |product: &str, build: u32| release(Some(product), true, Some(build));
+        let of = |product: &str, build: u32| release_name(Some(product), true, Some(build));
         assert_eq!(
             of("Windows Server 2022 Datacenter", 20348).as_deref(),
             Some("2022")
@@ -329,12 +329,15 @@ mod tests {
         );
         // One that doesn't call itself a server, but is installed as one.
         assert_eq!(of("Azure Stack HCI", 20348).as_deref(), Some("2022"));
-        assert_eq!(release(Some("Windows Server Datacenter"), true, None), None);
+        assert_eq!(
+            release_name(Some("Windows Server Datacenter"), true, None),
+            None
+        );
     }
 
     #[test]
     fn other_releases_are_told_apart_by_their_build() {
-        let of = |product: &str, build: u32| release(Some(product), false, Some(build));
+        let of = |product: &str, build: u32| release_name(Some(product), false, Some(build));
         // Windows 11 still records itself as Windows 10.
         assert_eq!(of("Windows 10 Pro", 26100).as_deref(), Some("11"));
         assert_eq!(of("Windows 10 Pro", 19045).as_deref(), Some("10"));
@@ -343,8 +346,11 @@ mod tests {
         assert_eq!(of("Windows 7 Professional", 7601).as_deref(), Some("7"));
         // Older than any of them.
         assert_eq!(of("Windows Vista", 6002), None);
-        assert_eq!(release(None, false, Some(22000)).as_deref(), Some("11"));
-        assert_eq!(release(Some("Windows 10 Pro"), false, None), None);
+        assert_eq!(
+            release_name(None, false, Some(22000)).as_deref(),
+            Some("11")
+        );
+        assert_eq!(release_name(Some("Windows 10 Pro"), false, None), None);
     }
 
     #[test]
@@ -415,10 +421,10 @@ mod tests {
             record
         };
         let two = [record(48), record(32)].concat();
-        assert_eq!(counted(&two), 2);
-        assert_eq!(counted(&[]), 0);
+        assert_eq!(record_count(&two), 2);
+        assert_eq!(record_count(&[]), 0);
         // One that says it's longer than what's there ends the count.
-        assert_eq!(counted(&two[..60]), 1);
+        assert_eq!(record_count(&two[..60]), 1);
     }
 
     #[test]

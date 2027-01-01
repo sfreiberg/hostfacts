@@ -18,7 +18,7 @@ pub(crate) fn os(_kernelrelease: Option<&str>) -> Os {
         .iter()
         .find_map(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
-    linux(&described, Some(crate::unix::architecture()))
+    from_os_release(&described, Some(crate::unix::architecture()))
 }
 
 /// Where `dhclient` keeps its leases, as facter looks for them.
@@ -83,7 +83,7 @@ fn topology() -> Topology {
             Some((socket.trim().to_string(), core.trim().to_string()))
         })
         .collect();
-    counted(&placed)
+    topology_of(&placed)
 }
 
 /// Sockets, the cores of each and the threads of each core, from the socket every
@@ -91,7 +91,7 @@ fn topology() -> Topology {
 /// cores apart where their numbers don't, as on boards whose numbering starts
 /// again for each kind of core. Where cores or sockets differ, as on a processor
 /// that mixes kinds of core, it's the most any has, as `lscpu` says.
-fn counted(placed: &[(String, String)]) -> Topology {
+fn topology_of(placed: &[(String, String)]) -> Topology {
     let mut threads: BTreeMap<&(String, String), usize> = BTreeMap::new();
     for core in placed {
         *threads.entry(core).or_default() += 1;
@@ -117,7 +117,7 @@ fn whole(full: &str) -> Release {
 }
 
 /// A Linux system from what its `os-release` file says.
-fn linux(os_release: &str, architecture: Option<String>) -> Os {
+fn from_os_release(os_release: &str, architecture: Option<String>) -> Os {
     let field = |wanted: &str| {
         os_release.lines().find_map(|line| {
             let (name, value) = line.trim().split_once('=')?;
@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn ubuntu_is_in_debians_family() {
-        let os = linux(
+        let os = from_os_release(
             "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\n\
              VERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\n",
             Some("x86_64".to_string()),
@@ -288,14 +288,14 @@ mod tests {
             ("1", "3,7"),
             ("1", "3,7"),
         ]);
-        let topology = counted(&two_sockets);
+        let topology = topology_of(&two_sockets);
         assert_eq!(topology.physicalcount, Some(2));
         assert_eq!(topology.cores, Some(2));
         assert_eq!(topology.threads, Some(2));
 
         // A small virtual host: one socket, four cores, no second threads.
         let small = placed(&[("0", "0"), ("0", "1"), ("0", "2"), ("0", "3")]);
-        let topology = counted(&small);
+        let topology = topology_of(&small);
         assert_eq!(
             (topology.physicalcount, topology.cores, topology.threads),
             (Some(1), Some(4), Some(1))
@@ -310,7 +310,7 @@ mod tests {
             ("0", "4"),
             ("0", "5"),
         ]);
-        let topology = counted(&mixed);
+        let topology = topology_of(&mixed);
         assert_eq!(
             (topology.physicalcount, topology.cores, topology.threads),
             (Some(1), Some(4), Some(2))
@@ -328,13 +328,13 @@ mod tests {
             ("0", "6"),
             ("0", "7"),
         ]);
-        let topology = counted(&two_kinds);
+        let topology = topology_of(&two_kinds);
         assert_eq!(
             (topology.physicalcount, topology.cores, topology.threads),
             (Some(1), Some(8), Some(1))
         );
 
-        assert_eq!(counted(&[]), Topology::default());
+        assert_eq!(topology_of(&[]), Topology::default());
     }
 
     #[test]
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn a_name_that_starts_with_linux_keeps_its_second_word() {
-        let mint = linux(
+        let mint = from_os_release(
             "NAME=\"Linux Mint\"\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"22\"\n",
             None,
         );
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn each_distribution_is_named_and_put_in_its_family() {
         let of = |text: &str| {
-            let os = linux(text, None);
+            let os = from_os_release(text, None);
             (os.name, os.family, os.release.map(|release| release.major))
         };
         let all = |name: &str, family: &str, major: &str| {
@@ -406,7 +406,7 @@ mod tests {
             all("Alpine", "Alpine", "3")
         );
         // Arch has no version at all.
-        let arch = linux("NAME=\"Arch Linux\"\nID=arch\n", None);
+        let arch = from_os_release("NAME=\"Arch Linux\"\nID=arch\n", None);
         assert_eq!(
             (arch.name.as_str(), arch.family.as_str()),
             ("Archlinux", "Archlinux")
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn a_system_that_does_not_say_is_only_linux() {
-        let os = linux("", None);
+        let os = from_os_release("", None);
         assert_eq!((os.name.as_str(), os.family.as_str()), ("Linux", "Linux"));
         assert_eq!(os.release, None);
     }

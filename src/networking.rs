@@ -38,9 +38,19 @@ pub struct Interface {
     pub bindings: Option<Vec<Binding>>,
     /// Each IPv6 address it has.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub bindings6: Option<Vec<Binding>>,
+    pub bindings6: Option<Vec<Binding6>>,
     #[serde(flatten)]
     pub known_by: KnownBy,
+}
+
+impl Interface {
+    /// Every address it has, of either kind.
+    pub fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+        let four = self.bindings.iter().flatten();
+        let six = self.bindings6.iter().flatten();
+        four.map(|binding| IpAddr::V4(binding.address))
+            .chain(six.map(|binding| IpAddr::V6(binding.address)))
+    }
 }
 
 /// The one address of each kind an interface is known by, which is the first
@@ -50,37 +60,44 @@ pub struct Interface {
 pub struct KnownBy {
     /// The DHCP server its address came from, if one did.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dhcp: Option<String>,
+    pub dhcp: Option<Ipv4Addr>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ip: Option<String>,
+    pub ip: Option<Ipv4Addr>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ip6: Option<String>,
+    pub ip6: Option<Ipv6Addr>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mtu: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub netmask: Option<String>,
+    pub netmask: Option<Ipv4Addr>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub netmask6: Option<String>,
+    pub netmask6: Option<Ipv6Addr>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub network: Option<String>,
+    pub network: Option<Ipv4Addr>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub network6: Option<String>,
+    pub network6: Option<Ipv6Addr>,
     /// How far `ip6` reaches: `global`, `site`, `link` or `host`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope6: Option<String>,
 }
 
-/// An address with the network it's in.
+/// An IPv4 address with the network it's in.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Binding {
-    pub address: String,
-    pub netmask: String,
-    pub network: String,
-    /// How far an IPv6 address reaches.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope6: Option<String>,
+    pub address: Ipv4Addr,
+    pub netmask: Ipv4Addr,
+    pub network: Ipv4Addr,
+}
+
+/// An IPv6 address with the network it's in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Binding6 {
+    pub address: Ipv6Addr,
+    pub netmask: Ipv6Addr,
+    pub network: Ipv6Addr,
+    /// How far the address reaches: `global`, `site`, `link` or `host`.
+    pub scope6: String,
 }
 
 /// How long the resolver gets before the host is left with its short name.
@@ -128,64 +145,85 @@ pub(crate) struct Listed<'a> {
 /// `dhcp_server` finds the DHCP server an interface's addresses came from, which
 /// each system keeps somewhere of its own.
 pub(crate) fn gather(
-    interfaces: Option<Vec<Listed<'_>>>,
+    listed: Option<Vec<Listed<'_>>>,
     hostname: Option<&str>,
     canonical: Option<&str>,
     dhcp_server: impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr>,
 ) -> Networking {
-    let (hostname, fqdn, domain) = names(hostname, canonical);
-    let interfaces = interfaces.map(|interfaces| described(interfaces, &dhcp_server));
-    let primary = interfaces.as_ref().and_then(|interfaces| {
-        // Documentation addresses, which are routed like any other and never
-        // answer. Nothing is sent to them.
-        let routes = [
-            route_source(SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 9))),
-            route_source(SocketAddr::from((
-                Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
-                9,
-            ))),
-        ];
-        primary(interfaces, &routes)
-    });
+    let names = Names::of(hostname, canonical);
+    let interfaces = listed.map(|listed| interfaces_by_name(listed, &dhcp_server));
+    let primary = interfaces
+        .as_ref()
+        .and_then(|interfaces| primary_interface(interfaces, &route_sources()));
     let known_by = primary
         .as_ref()
         .and_then(|primary| Some(interfaces.as_ref()?.get(primary)?.known_by.clone()));
     Networking {
-        hostname,
-        fqdn,
-        domain,
+        hostname: names.hostname,
+        fqdn: names.fqdn,
+        domain: names.domain,
         primary,
         known_by: known_by.unwrap_or_default(),
         interfaces,
     }
 }
 
-/// The host's names, as facter calls them: `hostname` is the short name, `fqdn` the
-/// name with its domain, and `domain` the rest. The resolver's answer only counts
-/// if it's this host's name with a domain, as it can know the host by another, such
-/// as `localhost.localdomain`. Without one, a hostname that already has dots in it
-/// is its own fully qualified name.
-fn names(
-    hostname: Option<&str>,
-    canonical: Option<&str>,
-) -> (Option<String>, Option<String>, Option<String>) {
-    let short = hostname.map(short_name);
-    let spelled = |name: &str| name.trim_end_matches('.').to_lowercase();
-    let domain_of = |name: &str| {
-        let rest = name.strip_prefix(short.as_deref()?)?;
-        let domain = rest.strip_prefix('.')?;
-        (!domain.is_empty()).then(|| domain.to_string())
-    };
-    let qualified = [canonical, hostname]
-        .into_iter()
-        .flatten()
-        .map(spelled)
-        .find(|name| domain_of(name).is_some());
-    let domain = qualified.as_deref().and_then(domain_of);
-    // With no hostname to hold it against, the resolver's answer is all there is.
-    let unchecked = || canonical.filter(|_| short.is_none()).map(spelled);
-    let fqdn = qualified.or_else(|| short.clone()).or_else(unchecked);
-    (short, fqdn, domain)
+/// The host's names, as facter calls them.
+#[derive(Debug, Default, PartialEq)]
+struct Names {
+    /// The short name.
+    hostname: Option<String>,
+    /// The name with its domain.
+    fqdn: Option<String>,
+    /// The name without its first part.
+    domain: Option<String>,
+}
+
+impl Names {
+    /// From the hostname the system has and the name the resolver gave for it.
+    /// The resolver's answer only counts if it's this host's name with a domain,
+    /// as it can know the host by another, such as `localhost.localdomain`.
+    /// Without one, a hostname that already has dots in it is its own fully
+    /// qualified name.
+    fn of(hostname: Option<&str>, canonical: Option<&str>) -> Self {
+        let short = hostname.map(short_name);
+        let spelled = |name: &str| name.trim_end_matches('.').to_lowercase();
+        let domain_of = |name: &str| {
+            let rest = name.strip_prefix(short.as_deref()?)?;
+            let domain = rest.strip_prefix('.')?;
+            (!domain.is_empty()).then(|| domain.to_string())
+        };
+        let qualified = [canonical, hostname]
+            .into_iter()
+            .flatten()
+            .map(spelled)
+            .find(|name| domain_of(name).is_some());
+        let domain = qualified.as_deref().and_then(domain_of);
+        let fqdn = match (qualified, &short) {
+            (Some(qualified), _) => Some(qualified),
+            (None, Some(short)) => Some(short.clone()),
+            // With no hostname to hold it against, the resolver's answer is all
+            // there is.
+            (None, None) => canonical.map(spelled),
+        };
+        Self {
+            hostname: short,
+            fqdn,
+            domain,
+        }
+    }
+}
+
+/// The addresses the host would send from to reach other networks, by IPv4 and
+/// then by IPv6. They're asked about documentation addresses, which are routed
+/// like any other and never answer.
+fn route_sources() -> [Option<IpAddr>; 2] {
+    let four = Ipv4Addr::new(192, 0, 2, 1);
+    let six = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    [
+        route_source(SocketAddr::from((four, 9))),
+        route_source(SocketAddr::from((six, 9))),
+    ]
 }
 
 /// The address the host would send from to reach another, which the system
@@ -204,101 +242,112 @@ fn route_source(target: SocketAddr) -> Option<IpAddr> {
 /// The interface whose address the host sends from, by IPv4 if it has a route
 /// and by IPv6 if not. A host with no way out is known by its first interface
 /// with an address that reaches beyond itself, as facter has it.
-fn primary(interfaces: &BTreeMap<String, Interface>, routes: &[Option<IpAddr>]) -> Option<String> {
-    let has = |interface: &Interface, address: &str| {
-        let bindings = [&interface.bindings, &interface.bindings6];
-        let mut all = bindings.into_iter().flatten().flatten();
-        all.any(|binding| binding.address == address)
-    };
-    let routed = routes.iter().flatten().find_map(|source| {
-        let source = source.to_string();
-        let found = interfaces
-            .iter()
-            .find(|(_, interface)| has(interface, &source));
+fn primary_interface(
+    interfaces: &BTreeMap<String, Interface>,
+    route_sources: &[Option<IpAddr>],
+) -> Option<String> {
+    let first_with = |wanted: &dyn Fn(IpAddr) -> bool| {
+        let mut named = interfaces.iter();
+        let found = named.find(|(_, interface)| interface.addresses().any(wanted));
         found.map(|(name, _)| name.clone())
-    });
-    let reaches = |interface: &Interface| {
-        let bindings = [&interface.bindings, &interface.bindings6];
-        let mut all = bindings.into_iter().flatten().flatten();
-        all.any(|binding| !stays_near(&binding.address))
     };
-    let first = || interfaces.iter().find(|(_, interface)| reaches(interface));
-    routed.or_else(|| first().map(|(name, _)| name.clone()))
+    let sources = route_sources.iter().flatten();
+    let mut routed = sources.filter_map(|source| first_with(&|address| address == *source));
+    routed
+        .next()
+        .or_else(|| first_with(&|address| !stays_near(address)))
 }
 
 /// Every interface with its addresses, and the one of each kind it's known by.
-fn described(
-    interfaces: Vec<Listed<'_>>,
+fn interfaces_by_name(
+    listed: Vec<Listed<'_>>,
     dhcp_server: &impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr>,
 ) -> BTreeMap<String, Interface> {
-    let described = interfaces.into_iter().map(|listed| {
-        let mut version_four = Vec::new();
-        let mut version_six = Vec::new();
-        // Loopback's addresses are never handed out, so nothing is asked of them.
-        let given: Vec<Ipv4Addr> = listed
-            .networks
-            .iter()
-            .filter_map(|network| match network.addr {
-                IpAddr::V4(address) if !address.is_loopback() => Some(address),
-                _ => None,
-            })
-            .collect();
-        let dhcp = if given.is_empty() {
-            None
-        } else {
-            dhcp_server(&listed.name, &given)
-        };
-        // The system lists them in no order, and one that changed between runs
-        // would look like a change to the host.
-        let mut networks: Vec<&IpNetwork> = listed.networks.iter().collect();
-        networks.sort_by_key(|network| (network.addr, network.prefix));
-        for network in networks {
-            match network.addr {
-                IpAddr::V4(address) => version_four.push(binding4(address, network.prefix)),
-                IpAddr::V6(address) => version_six.push(binding6(address, network.prefix)),
-            }
-        }
-        let four = known_by(&version_four);
-        let six = known_by(&version_six);
-        let interface = Interface {
-            known_by: KnownBy {
-                dhcp: dhcp.map(|server| server.to_string()),
-                ip: four.map(|binding| binding.address.clone()),
-                netmask: four.map(|binding| binding.netmask.clone()),
-                network: four.map(|binding| binding.network.clone()),
-                ip6: six.map(|binding| binding.address.clone()),
-                netmask6: six.map(|binding| binding.netmask.clone()),
-                network6: six.map(|binding| binding.network.clone()),
-                scope6: six.and_then(|binding| binding.scope6.clone()),
-                mac: (!listed.mac.is_unspecified()).then(|| listed.mac.to_string()),
-                mtu: (listed.mtu > 0).then_some(listed.mtu),
-            },
-            bindings: (!version_four.is_empty()).then_some(version_four),
-            bindings6: (!version_six.is_empty()).then_some(version_six),
-        };
+    let named = listed.into_iter().map(|listed| {
+        let interface = interface_from(&listed, dhcp_server);
         (listed.name, interface)
     });
-    described.collect()
+    named.collect()
 }
 
-/// The first address that reaches beyond the host and its link, or the first of
-/// any if none does.
-fn known_by(bindings: &[Binding]) -> Option<&Binding> {
-    let reaching = bindings
+fn interface_from(
+    listed: &Listed<'_>,
+    dhcp_server: &impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr>,
+) -> Interface {
+    let (bindings, bindings6) = bindings(listed.networks);
+    let four = first_reaching(&bindings, |binding| binding.address.into());
+    let six = first_reaching(&bindings6, |binding| binding.address.into());
+    let known_by = KnownBy {
+        dhcp: dhcp_server_of(listed, dhcp_server),
+        ip: four.map(|binding| binding.address),
+        netmask: four.map(|binding| binding.netmask),
+        network: four.map(|binding| binding.network),
+        ip6: six.map(|binding| binding.address),
+        netmask6: six.map(|binding| binding.netmask),
+        network6: six.map(|binding| binding.network),
+        scope6: six.map(|binding| binding.scope6.clone()),
+        mac: (!listed.mac.is_unspecified()).then(|| listed.mac.to_string()),
+        mtu: (listed.mtu > 0).then_some(listed.mtu),
+    };
+    Interface {
+        known_by,
+        bindings: (!bindings.is_empty()).then_some(bindings),
+        bindings6: (!bindings6.is_empty()).then_some(bindings6),
+    }
+}
+
+/// The DHCP server an interface's addresses came from. Loopback's addresses are
+/// never handed out, so an interface with no others isn't asked about.
+fn dhcp_server_of(
+    listed: &Listed<'_>,
+    dhcp_server: &impl Fn(&str, &[Ipv4Addr]) -> Option<Ipv4Addr>,
+) -> Option<Ipv4Addr> {
+    let addresses = listed
+        .networks
         .iter()
-        .find(|binding| !stays_near(&binding.address));
+        .filter_map(|network| match network.addr {
+            IpAddr::V4(address) if !address.is_loopback() => Some(address),
+            _ => None,
+        });
+    let handed_out: Vec<Ipv4Addr> = addresses.collect();
+    if handed_out.is_empty() {
+        return None;
+    }
+    dhcp_server(&listed.name, &handed_out)
+}
+
+/// An interface's addresses of each kind, in order. The system lists them in
+/// none, and one that changed between runs would look like a change to the host.
+fn bindings(networks: &[IpNetwork]) -> (Vec<Binding>, Vec<Binding6>) {
+    let mut networks: Vec<&IpNetwork> = networks.iter().collect();
+    networks.sort_by_key(|network| (network.addr, network.prefix));
+    let mut four = Vec::new();
+    let mut six = Vec::new();
+    for network in networks {
+        match network.addr {
+            IpAddr::V4(address) => four.push(binding4(address, network.prefix)),
+            IpAddr::V6(address) => six.push(binding6(address, network.prefix)),
+        }
+    }
+    (four, six)
+}
+
+/// The first binding whose address reaches beyond the host and its link, or the
+/// first of any if none does.
+fn first_reaching<B>(bindings: &[B], address: impl Fn(&B) -> IpAddr) -> Option<&B> {
+    let mut all = bindings.iter();
+    let reaching = all.find(|binding| !stays_near(address(binding)));
     reaching.or_else(|| bindings.first())
 }
 
 /// Whether an address only means something on the host, on its own link or
 /// within its own site, which facter passes over when it has another.
-fn stays_near(address: &str) -> bool {
-    match address.parse() {
-        Ok(IpAddr::V4(address)) => address.is_loopback() || address.is_link_local(),
-        Ok(IpAddr::V6(address)) => {
+fn stays_near(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address.is_loopback() || address.is_link_local(),
+        IpAddr::V6(address) => {
             address.is_loopback() || address.is_unicast_link_local() || address.is_unique_local()
         }
-        Err(_) => true,
     }
 }
 
@@ -307,22 +356,21 @@ fn binding4(address: Ipv4Addr, prefix: u8) -> Binding {
         .checked_shl(32 - u32::from(prefix.min(32)))
         .unwrap_or(0);
     Binding {
-        address: address.to_string(),
-        netmask: Ipv4Addr::from(mask).to_string(),
-        network: Ipv4Addr::from(u32::from(address) & mask).to_string(),
-        scope6: None,
+        address,
+        netmask: Ipv4Addr::from(mask),
+        network: Ipv4Addr::from(u32::from(address) & mask),
     }
 }
 
-fn binding6(address: Ipv6Addr, prefix: u8) -> Binding {
+fn binding6(address: Ipv6Addr, prefix: u8) -> Binding6 {
     let mask = u128::MAX
         .checked_shl(128 - u32::from(prefix.min(128)))
         .unwrap_or(0);
-    Binding {
-        address: address.to_string(),
-        netmask: Ipv6Addr::from(mask).to_string(),
-        network: Ipv6Addr::from(u128::from(address) & mask).to_string(),
-        scope6: Some(scope(address)),
+    Binding6 {
+        address,
+        netmask: Ipv6Addr::from(mask),
+        network: Ipv6Addr::from(u128::from(address) & mask),
+        scope6: scope(address),
     }
 }
 
@@ -354,8 +402,8 @@ mod tests {
     use super::*;
 
     fn named(hostname: Option<&str>, canonical: Option<&str>) -> [Option<String>; 3] {
-        let (hostname, fqdn, domain) = names(hostname, canonical);
-        [hostname, fqdn, domain]
+        let names = Names::of(hostname, canonical);
+        [names.hostname, names.fqdn, names.domain]
     }
 
     fn all(hostname: &str, fqdn: &str, domain: Option<&str>) -> [Option<String>; 3] {
@@ -428,13 +476,12 @@ mod tests {
         None
     }
 
-    fn binding(address: &str, netmask: &str, network: &str, scope6: Option<&str>) -> Binding {
-        Binding {
-            address: address.to_string(),
-            netmask: netmask.to_string(),
-            network: network.to_string(),
-            scope6: scope6.map(String::from),
-        }
+    fn four(address: &str) -> Ipv4Addr {
+        address.parse().unwrap()
+    }
+
+    fn six(address: &str) -> Ipv6Addr {
+        address.parse().unwrap()
     }
 
     #[test]
@@ -444,7 +491,7 @@ mod tests {
             network("fe80::1/64"),
             network("2001:db8:1:2::5/64"),
         ];
-        let interfaces = described(
+        let interfaces = interfaces_by_name(
             vec![listed("eth0", Some("aa:bb:cc:dd:ee:ff"), &wired)],
             &no_dhcp,
         );
@@ -452,32 +499,36 @@ mod tests {
 
         assert_eq!(
             eth0.bindings,
-            Some(vec![binding(
-                "192.168.0.5",
-                "255.255.255.0",
-                "192.168.0.0",
-                None
-            )])
+            Some(vec![Binding {
+                address: four("192.168.0.5"),
+                netmask: four("255.255.255.0"),
+                network: four("192.168.0.0"),
+            }])
         );
         assert_eq!(
             eth0.bindings6,
             Some(vec![
-                binding(
-                    "2001:db8:1:2::5",
-                    "ffff:ffff:ffff:ffff::",
-                    "2001:db8:1:2::",
-                    Some("global")
-                ),
-                binding("fe80::1", "ffff:ffff:ffff:ffff::", "fe80::", Some("link")),
+                Binding6 {
+                    address: six("2001:db8:1:2::5"),
+                    netmask: six("ffff:ffff:ffff:ffff::"),
+                    network: six("2001:db8:1:2::"),
+                    scope6: "global".to_string(),
+                },
+                Binding6 {
+                    address: six("fe80::1"),
+                    netmask: six("ffff:ffff:ffff:ffff::"),
+                    network: six("fe80::"),
+                    scope6: "link".to_string(),
+                },
             ])
         );
         // They're in order, and it's known by the ones that reach furthest.
         let known_by = &eth0.known_by;
-        assert_eq!(known_by.ip.as_deref(), Some("192.168.0.5"));
-        assert_eq!(known_by.netmask.as_deref(), Some("255.255.255.0"));
-        assert_eq!(known_by.network.as_deref(), Some("192.168.0.0"));
-        assert_eq!(known_by.ip6.as_deref(), Some("2001:db8:1:2::5"));
-        assert_eq!(known_by.network6.as_deref(), Some("2001:db8:1:2::"));
+        assert_eq!(known_by.ip, Some(four("192.168.0.5")));
+        assert_eq!(known_by.netmask, Some(four("255.255.255.0")));
+        assert_eq!(known_by.network, Some(four("192.168.0.0")));
+        assert_eq!(known_by.ip6, Some(six("2001:db8:1:2::5")));
+        assert_eq!(known_by.network6, Some(six("2001:db8:1:2::")));
         assert_eq!(known_by.scope6.as_deref(), Some("global"));
         assert_eq!(known_by.mac.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
         assert_eq!(known_by.mtu, Some(1500));
@@ -486,19 +537,19 @@ mod tests {
     #[test]
     fn an_interface_with_only_near_addresses_is_known_by_its_first() {
         let loopback = [network("127.0.0.1/8"), network("::1/128")];
-        let interfaces = described(vec![listed("lo", None, &loopback)], &no_dhcp);
+        let interfaces = interfaces_by_name(vec![listed("lo", None, &loopback)], &no_dhcp);
         let lo = &interfaces["lo"];
 
-        assert_eq!(lo.known_by.ip.as_deref(), Some("127.0.0.1"));
-        assert_eq!(lo.known_by.netmask.as_deref(), Some("255.0.0.0"));
-        assert_eq!(lo.known_by.ip6.as_deref(), Some("::1"));
+        assert_eq!(lo.known_by.ip, Some(four("127.0.0.1")));
+        assert_eq!(lo.known_by.netmask, Some(four("255.0.0.0")));
+        assert_eq!(lo.known_by.ip6, Some(six("::1")));
         assert_eq!(lo.known_by.scope6.as_deref(), Some("host"));
         assert_eq!(lo.known_by.mac, None);
     }
 
     #[test]
     fn an_interface_with_no_address_has_no_bindings() {
-        let interfaces = described(
+        let interfaces = interfaces_by_name(
             vec![listed("eth1", Some("aa:bb:cc:dd:ee:01"), &[])],
             &no_dhcp,
         );
@@ -510,24 +561,24 @@ mod tests {
 
     #[test]
     fn networks_are_worked_out_from_any_prefix() {
-        let whole = binding4("10.1.2.3".parse().unwrap(), 32);
+        let whole = binding4(four("10.1.2.3"), 32);
         assert_eq!(
-            (whole.netmask.as_str(), whole.network.as_str()),
-            ("255.255.255.255", "10.1.2.3")
+            (whole.netmask, whole.network),
+            (four("255.255.255.255"), four("10.1.2.3"))
         );
-        let none = binding4("10.1.2.3".parse().unwrap(), 0);
+        let none = binding4(four("10.1.2.3"), 0);
         assert_eq!(
-            (none.netmask.as_str(), none.network.as_str()),
-            ("0.0.0.0", "0.0.0.0")
+            (none.netmask, none.network),
+            (four("0.0.0.0"), four("0.0.0.0"))
         );
-        let odd = binding4("10.1.2.3".parse().unwrap(), 20);
+        let odd = binding4(four("10.1.2.3"), 20);
         assert_eq!(
-            (odd.netmask.as_str(), odd.network.as_str()),
-            ("255.255.240.0", "10.1.0.0")
+            (odd.netmask, odd.network),
+            (four("255.255.240.0"), four("10.1.0.0"))
         );
-        let six = binding6("2001:db8::1".parse().unwrap(), 128);
-        assert_eq!(six.network, "2001:db8::1");
-        assert_eq!(binding6("2001:db8::1".parse().unwrap(), 0).netmask, "::");
+        let host = binding6(six("2001:db8::1"), 128);
+        assert_eq!(host.network, six("2001:db8::1"));
+        assert_eq!(binding6(six("2001:db8::1"), 0).netmask, six("::"));
     }
 
     #[test]
@@ -550,7 +601,7 @@ mod tests {
             listed("eth0", None, &wired),
             listed("tun0", None, &tunnel),
         ];
-        described(all, &no_dhcp)
+        interfaces_by_name(all, &no_dhcp)
     }
 
     #[test]
@@ -560,15 +611,18 @@ mod tests {
 
         // The tunnel has the way out, though it comes later by name.
         assert_eq!(
-            primary(&interfaces, &[from("10.8.0.2"), None]).as_deref(),
+            primary_interface(&interfaces, &[from("10.8.0.2"), None]).as_deref(),
             Some("tun0")
         );
         // IPv4 is asked first.
         let both = [from("192.168.0.5"), from("2001:db8::5")];
-        assert_eq!(primary(&interfaces, &both).as_deref(), Some("eth0"));
+        assert_eq!(
+            primary_interface(&interfaces, &both).as_deref(),
+            Some("eth0")
+        );
         // Only IPv6 has a way out.
         assert_eq!(
-            primary(&interfaces, &[None, from("2001:db8::5")]).as_deref(),
+            primary_interface(&interfaces, &[None, from("2001:db8::5")]).as_deref(),
             Some("eth0")
         );
     }
@@ -576,15 +630,21 @@ mod tests {
     #[test]
     fn a_host_with_no_way_out_is_known_by_its_first_interface_that_reaches() {
         let interfaces = two_interfaces();
-        assert_eq!(primary(&interfaces, &[None, None]).as_deref(), Some("eth0"));
+        assert_eq!(
+            primary_interface(&interfaces, &[None, None]).as_deref(),
+            Some("eth0")
+        );
         // An address no interface has is no help.
         let elsewhere = [Some("203.0.113.9".parse().unwrap())];
-        assert_eq!(primary(&interfaces, &elsewhere).as_deref(), Some("eth0"));
+        assert_eq!(
+            primary_interface(&interfaces, &elsewhere).as_deref(),
+            Some("eth0")
+        );
 
         let loopback = [network("127.0.0.1/8")];
-        let only_loopback = described(vec![listed("lo", None, &loopback)], &no_dhcp);
-        assert_eq!(primary(&only_loopback, &[None, None]), None);
-        assert_eq!(primary(&BTreeMap::new(), &[None, None]), None);
+        let only_loopback = interfaces_by_name(vec![listed("lo", None, &loopback)], &no_dhcp);
+        assert_eq!(primary_interface(&only_loopback, &[None, None]), None);
+        assert_eq!(primary_interface(&BTreeMap::new(), &[None, None]), None);
     }
 
     #[test]
@@ -595,7 +655,7 @@ mod tests {
 
         // Whatever this host's own routes are, there's only one to choose.
         assert_eq!(networking.primary.as_deref(), Some("eth0"));
-        assert_eq!(networking.known_by.ip.as_deref(), Some("192.168.0.5"));
+        assert_eq!(networking.known_by.ip, Some(four("192.168.0.5")));
         assert_eq!(
             networking.known_by.mac.as_deref(),
             Some("aa:bb:cc:dd:ee:ff")
@@ -660,10 +720,7 @@ mod tests {
         let networking = gather(Some(interfaces), Some("web-1"), None, asked);
 
         let interfaces = networking.interfaces.unwrap();
-        assert_eq!(
-            interfaces["eth0"].known_by.dhcp.as_deref(),
-            Some("192.168.0.1")
-        );
+        assert_eq!(interfaces["eth0"].known_by.dhcp, Some(four("192.168.0.1")));
         // Loopback and an interface with no IPv4 address aren't asked about.
         assert_eq!(interfaces["lo"].known_by.dhcp, None);
         assert_eq!(interfaces["eth1"].known_by.dhcp, None);
