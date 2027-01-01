@@ -104,7 +104,7 @@ impl std::error::Error for Error {}
 /// - `services` lists what's installed, which facter has no fact for.
 /// - `virtual` is told from what the kernel shows, and `virt-what`, `lspci`
 ///   and `vmware` aren't run, so it has none of the kinds only they tell. A
-///   virtual Mac of a kind facter doesn't know is `generic`, not `physical`.
+///   virtual Mac that isn't VMware's or Parallels' by its model is `generic`.
 /// - In `mountpoints`, a filesystem on Linux that doesn't say how full it is
 ///   within a second is given as holding nothing, and isn't waited for.
 #[derive(Debug, Clone, PartialEq, Serialize)]

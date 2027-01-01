@@ -138,70 +138,30 @@ fn printed_within(mut program: Command, limit: Duration) -> Option<String> {
     Some(printed)
 }
 
-/// How long `system_profiler` gets to describe the machine.
-const PROFILER_LIMIT: Duration = Duration::from_secs(5);
-
 /// A virtual machine whose kind nothing says, as FreeBSD's kernel calls one.
 const GENERIC: &str = "generic";
 
 /// The kind of machine this is. The kernel says whether it's a virtual one,
-/// and a physical one is asked nothing more.
-///
-/// The model says if it's VMware's or Parallels'. Only `system_profiler`
-/// tells the two older kinds facter knows by their firmware and their network
-/// card, so a virtual machine whose model doesn't say is described by it.
+/// and the model says if it's VMware's or Parallels'.
 pub(crate) fn virtualization(_dmi: &Dmi) -> String {
     let model = text(c"hw.model");
-    let guest = number(c"kern.hv_vmm_present").map(|present| present != 0);
-    let profile = || {
-        let mut profiler = Command::new("/usr/sbin/system_profiler");
-        profiler.args(["SPHardwareDataType", "SPEthernetDataType"]);
-        printed_within(profiler, PROFILER_LIMIT)
-    };
-    kind(model.as_deref(), guest, profile).to_string()
+    let guest = number(c"kern.hv_vmm_present").is_some_and(|present| present != 0);
+    kind(model.as_deref(), guest).to_string()
 }
 
 /// The kind of machine with this model. `guest` is whether the kernel says
-/// it's a virtual one, which an old kernel doesn't say either way, and
-/// `profile` is how the machine is described when that has to be asked.
-fn kind(
-    model: Option<&str>,
-    guest: Option<bool>,
-    profile: impl FnOnce() -> Option<String>,
-) -> &'static str {
+/// it's a virtual one, which an old kernel doesn't say.
+fn kind(model: Option<&str>, guest: bool) -> &'static str {
     let model = model.unwrap_or_default();
     if model.starts_with("VMware") {
-        return "vmware";
-    }
-    if model.starts_with("Parallels") {
-        return "parallels";
-    }
-    if guest == Some(false) {
-        return PHYSICAL;
-    }
-    match profile().as_deref().and_then(profiled) {
-        Some(kind) => kind,
+        "vmware"
+    } else if model.starts_with("Parallels") {
+        "parallels"
+    } else if guest {
         // Such as one of Apple's own, which facter takes for a physical Mac.
-        None if guest == Some(true) => GENERIC,
-        None => PHYSICAL,
-    }
-}
-
-/// The kind of virtual machine `system_profiler` describes, if it's one known
-/// by its firmware or by who made its network card.
-fn profiled(profile: &str) -> Option<&'static str> {
-    let described = |label: &str, start: &str| {
-        let mut lines = profile
-            .lines()
-            .filter_map(|line| line.trim().split_once(": "));
-        lines.any(|(name, value)| name == label && value.starts_with(start))
-    };
-    if described("Boot ROM Version", "VirtualBox") {
-        Some("virtualbox")
-    } else if described("Subsystem Vendor ID", "0x1ab8") {
-        Some("parallels")
+        GENERIC
     } else {
-        None
+        PHYSICAL
     }
 }
 
@@ -275,52 +235,26 @@ fn version(full: &str) -> Option<MacVersion> {
 mod tests {
     use super::*;
 
-    /// A description nobody should have had to ask for.
-    fn unasked() -> Option<String> {
-        panic!("the machine was described by `system_profiler`")
-    }
-
     #[test]
-    fn a_physical_mac_is_told_by_the_kernel_alone() {
-        assert_eq!(kind(Some("Mac16,8"), Some(false), unasked), PHYSICAL);
-        assert_eq!(kind(None, Some(false), unasked), PHYSICAL);
+    fn a_mac_is_physical_unless_something_says_otherwise() {
+        assert_eq!(kind(Some("Mac16,8"), false), PHYSICAL);
+        assert_eq!(kind(None, false), PHYSICAL);
     }
 
     #[test]
     fn a_virtual_mac_is_known_by_its_model_where_that_says() {
-        assert_eq!(kind(Some("VMware7,1"), Some(true), unasked), "vmware");
-        assert_eq!(
-            kind(Some("Parallels19,1"), Some(true), unasked),
-            "parallels"
-        );
-        // An old kernel doesn't say, and the model still does.
-        assert_eq!(kind(Some("VMware7,1"), None, unasked), "vmware");
-    }
-
-    #[test]
-    fn one_whose_model_says_nothing_is_known_by_how_it_is_described() {
-        let virtualbox = || {
-            Some("Hardware:\n      Model Identifier: MacBookPro11,3\n      Boot ROM Version: VirtualBox\n".to_string())
-        };
-        assert_eq!(
-            kind(Some("MacBookPro11,3"), Some(true), virtualbox),
-            "virtualbox"
-        );
-        let parallels = || {
-            Some("Ethernet Cards:\n          Vendor ID: 0x8086\n          Subsystem Vendor ID: 0x1ab8\n".to_string())
-        };
-        assert_eq!(kind(Some("iMac19,1"), None, parallels), "parallels");
-        // The maker of the card itself isn't who it was made for.
-        assert_eq!(profiled("          Vendor ID: 0x1ab8\n"), None);
+        assert_eq!(kind(Some("VMware7,1"), true), "vmware");
+        assert_eq!(kind(Some("Parallels19,1"), true), "parallels");
+        // An old kernel doesn't say it's a guest, and the model still does.
+        assert_eq!(kind(Some("VMware7,1"), false), "vmware");
     }
 
     #[test]
     fn a_virtual_mac_of_no_known_kind_is_still_virtual() {
-        let apple = || Some("      Model Identifier: VirtualMac2,1\n".to_string());
-        assert_eq!(kind(Some("VirtualMac2,1"), Some(true), apple), GENERIC);
-        assert_eq!(kind(Some("VirtualMac2,1"), Some(true), || None), GENERIC);
-        // With neither the kernel nor the description saying, it's physical.
-        assert_eq!(kind(Some("MacPro5,1"), None, || None), PHYSICAL);
+        assert_eq!(kind(Some("VirtualMac2,1"), true), GENERIC);
+        // VirtualBox gives its guests the model of a real Mac.
+        assert_eq!(kind(Some("MacBookPro11,3"), true), GENERIC);
+        assert_eq!(kind(None, true), GENERIC);
     }
 
     #[test]

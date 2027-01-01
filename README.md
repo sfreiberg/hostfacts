@@ -123,9 +123,9 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
 - Almost nothing is run to find a fact. Where facter runs `lscpu`,
   `lsb_release` or `dhcpcd`, hostfacts reads the files those read, so
   `os.distro` comes from `os-release` and a DHCP server from the client's
-  leases. One exception is a Mac's DHCP server: only root can read its
+  leases. The one exception is a Mac's DHCP server: only root can read its
   leases, so `ipconfig` is asked, as facter asks it, and given two seconds to
-  answer. The other is a virtual Mac of a kind its model doesn't say, below.
+  answer.
 - A DHCP server is only reported for an address the interface still has, so a
   lease left behind by an earlier setup names none. On Linux it's found for
   systemd-networkd, `dhclient`, `dhcpcd` and older versions of NetworkManager.
@@ -153,8 +153,9 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
 - A virtual machine whose kind nothing says is `generic`, which is FreeBSD's
   word for one. That's what a virtual Mac on Apple's own hypervisor is, where
   facter has `physical` and `is_virtual: false`. A Mac on VMware or Parallels
-  is known by its model. Only a virtual Mac whose model doesn't say is
-  described by `system_profiler`, which gets five seconds.
+  is known by its model. facter also tells VirtualBox by its firmware and
+  older versions of Parallels by their network card, which aren't read, so
+  those are `generic` too.
 - On FreeBSD, VirtualBox is `virtualbox` as it is elsewhere, where facter has
   the kernel's `vbox`. NetBSD's kinds are given facter's names from other
   systems, as facter doesn't run there.
