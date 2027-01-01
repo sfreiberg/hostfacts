@@ -8,8 +8,7 @@ names wherever they make sense.
 
 It's early days. Nothing is published yet, and fact names may still change.
 
-It's written for Linux, macOS, Windows, FreeBSD and NetBSD, and its tests run
-on all five.
+It's written for Linux, macOS, Windows, FreeBSD and NetBSD.
 
 ## Using the command-line tool
 
@@ -28,12 +27,24 @@ os:
     full: "24.04"
 ```
 
-`--json` prints them as JSON.
+`--json` prints them as JSON. If both `--yaml` and `--json` are given, the last
+one counts.
 
-It exits with 0 when every fact was gathered, and with 3 when some couldn't be
-and the rest were printed, saying which on standard error.
+Text is quoted wherever it could be taken for a number, such as `"24.04"`. A
+reader of the older YAML 1.1, such as Ruby's, takes a few more shapes for
+numbers, `1,000` and `02:00` among them. No fact has those shapes today, but an
+interface or a service could be named so. JSON has no such doubt.
 
-Picking out single facts comes next.
+Its exit status says how it went:
+
+| Status | Meaning |
+|---|---|
+| 0 | Every fact was gathered and printed. |
+| 1 | No facts could be gathered. |
+| 2 | The arguments made no sense. |
+| 3 | Some facts couldn't be gathered, and the rest were printed. |
+| 4 | The facts were gathered but couldn't be written out. |
+| 141 | Whatever was reading the facts stopped before the end. |
 
 ## Using the library
 

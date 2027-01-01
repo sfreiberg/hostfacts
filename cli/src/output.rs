@@ -1,4 +1,4 @@
-//! Writes the facts out, as YAML for a person or JSON for a program.
+//! Writes the facts out, as YAML or as JSON.
 
 use std::io::{self, Write};
 
@@ -11,28 +11,19 @@ pub(crate) enum Format {
     Json,
 }
 
-/// Writes the facts in a format, ending with a new line.
+/// Writes the facts in a format, all at once, ending with a new line.
 pub(crate) fn write(
     facts: &impl Serialize,
     format: Format,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    match format {
-        Format::Yaml => {
-            let yaml = serde_saphyr::to_string(facts).map_err(io::Error::other)?;
-            output.write_all(yaml.as_bytes())?;
-            // It ends what it writes with a new line already, unless there's
-            // nothing to write.
-            if !yaml.ends_with('\n') {
-                writeln!(output)?;
-            }
-            Ok(())
-        }
-        Format::Json => {
-            serde_json::to_writer_pretty(&mut *output, facts)?;
-            writeln!(output)
-        }
-    }
+    let text = match format {
+        // It ends what it writes with a new line.
+        Format::Yaml => serde_saphyr::to_string(facts).map_err(io::Error::other)?,
+        Format::Json => serde_json::to_string_pretty(facts)? + "\n",
+    };
+    output.write_all(text.as_bytes())?;
+    output.flush()
 }
 
 #[cfg(test)]
@@ -118,28 +109,61 @@ mod tests {
     #[test]
     fn facts_are_written_in_the_order_the_library_has_them() {
         let facts = hostfacts::gather_with(Fqdn::Skip).unwrap();
-        for format in [Format::Yaml, Format::Json] {
-            let written = written(&facts, format);
-            let place = |name: &str| {
-                written
-                    .find(name)
-                    .unwrap_or_else(|| panic!("{name} in {written}"))
-            };
-            assert!(place("kernel") < place("os"), "{written}");
-            assert!(place("processors") < place("networking"), "{written}");
-        }
+        let order = ["kernel", "os", "processors", "memory", "networking", "dmi"];
+
+        // Each is the whole of a name at the start of a line, not part of one.
+        let yaml = written(&facts, Format::Yaml);
+        let in_yaml = order.map(|name| {
+            yaml.find(&format!("\n{name}:"))
+                .or(yaml.find(&format!("{name}:")))
+        });
+        assert!(
+            in_yaml.is_sorted() && in_yaml.iter().all(Option::is_some),
+            "{yaml}"
+        );
+
+        let json = written(&facts, Format::Json);
+        let in_json = order.map(|name| json.find(&format!("\n  \"{name}\":")));
+        assert!(
+            in_json.is_sorted() && in_json.iter().all(Option::is_some),
+            "{json}"
+        );
     }
 
     #[test]
     fn what_is_written_ends_with_one_new_line() {
-        let facts = json!({ "kernel": "Linux" });
-        for format in [Format::Yaml, Format::Json] {
-            let written = written(&facts, format);
-            assert!(
-                written.ends_with('\n') && !written.ends_with("\n\n"),
-                "{written:?}"
-            );
+        // Whatever there is to write, down to nothing.
+        for facts in [json!({ "kernel": "Linux" }), json!({}), json!(null)] {
+            for format in [Format::Yaml, Format::Json] {
+                let written = written(&facts, format);
+                assert!(
+                    written.ends_with('\n') && !written.ends_with("\n\n"),
+                    "{written:?}"
+                );
+            }
         }
+        let facts = json!({ "kernel": "Linux" });
         assert_eq!(written(&facts, Format::Yaml), "kernel: Linux\n");
+    }
+
+    #[test]
+    fn it_goes_out_in_one_piece() {
+        /// Counts how many times it's written to.
+        struct Counted(usize);
+        impl Write for Counted {
+            fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                Ok(piece.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let facts = hostfacts::gather_with(Fqdn::Skip).unwrap();
+        for format in [Format::Yaml, Format::Json] {
+            let mut output = Counted(0);
+            write(&facts, format, &mut output).unwrap();
+            assert_eq!(output.0, 1, "{format:?}");
+        }
     }
 }

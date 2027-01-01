@@ -1,9 +1,9 @@
 [package]
 name = "hostfacts"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-repository = "https://github.com/sfreiberg/hostfacts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "What a host is: its system, processors, memory, names, addresses and hardware, named as facter names them"
 keywords = ["facts", "facter", "system", "inventory"]
 categories = ["os"]
@@ -12,6 +12,16 @@ categories = ["os"]
 members = ["cli"]
 # So that `cargo test` here covers the command as well as the library.
 default-members = [".", "cli"]
+
+# What the library and the command have in common, said once.
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/sfreiberg/hostfacts"
+
+[workspace.dependencies]
+hostfacts = { path = ".", version = "0.1.0" }
 
 [dependencies]
 # Asks the resolver for the host's fully qualified name, as `hostname -f` does.

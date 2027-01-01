@@ -49,10 +49,34 @@ fn both_formats_say_the_same_kernel() {
 }
 
 #[test]
-fn only_one_format_can_be_asked_for() {
-    let output = hostfacts(&["--yaml", "--json"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+fn the_format_asked_for_last_is_the_one_printed() {
+    let json = printed(&hostfacts(&["--yaml", "--json"]));
+    assert!(json.starts_with('{'), "{json}");
+    let yaml = printed(&hostfacts(&["--json", "--yaml"]));
+    assert!(yaml.starts_with("kernel: "), "{yaml}");
+}
+
+#[test]
+fn a_reader_that_stops_early_is_no_complaint_but_is_not_success() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    // A pipe whose reading end is closed before the program starts, so there's
+    // never a moment when it could write.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut running = Command::new(env!("CARGO_BIN_EXE_hostfacts"))
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = running.wait().unwrap();
+    let mut complaints = String::new();
+    let mut said = running.stderr.take().unwrap();
+    said.read_to_string(&mut complaints).unwrap();
+
+    assert_eq!(status.code(), Some(141));
+    assert_eq!(complaints, "");
 }
 
 #[test]
@@ -63,7 +87,14 @@ fn it_says_how_it_is_used() {
     assert!(help.contains("--json") && help.contains("--yaml"), "{help}");
     // What it's for, and what its exit status means.
     assert!(help.contains("Prints facts about this machine"), "{help}");
-    assert!(help.contains("Exit status:"), "{help}");
+    for status in [
+        "  0  every fact",
+        "  2  the arguments",
+        "  3  some facts",
+        "141  whatever",
+    ] {
+        assert!(help.contains(status), "{status} in {help}");
+    }
     assert!(help.contains("Usage: hostfacts"), "{help}");
 }
 

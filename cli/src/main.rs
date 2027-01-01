@@ -1,8 +1,8 @@
 //! Prints facts about the machine it runs on.
 
 mod output;
+mod status;
 
-use std::error::Error;
 use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
@@ -10,29 +10,23 @@ use clap::Parser;
 use hostfacts::Facts;
 
 use crate::output::Format;
-
-/// The exit status when some facts couldn't be gathered and the rest were
-/// printed. Nothing at all is 1, and arguments that make no sense are 2.
-const SOME_FACTS_MISSING: u8 = 3;
+use crate::status::Status;
 
 /// Prints facts about this machine: its system, processors, memory, names,
 /// addresses and hardware.
 #[derive(Debug, Parser)]
-#[command(
-    name = "hostfacts",
-    version,
-    after_help = "Exit status:\n  0  every fact was gathered\n  1  no facts could be gathered\n  3  some facts couldn't be gathered, and the rest were printed"
-)]
+#[command(name = "hostfacts", version, after_help = Status::table())]
 struct Arguments {
     /// Print the facts as YAML, which is what's printed if nothing is asked for
-    #[arg(long, conflicts_with = "json")]
+    #[arg(long, overrides_with = "json")]
     yaml: bool,
     /// Print the facts as JSON
-    #[arg(long)]
+    #[arg(long, overrides_with = "yaml")]
     json: bool,
 }
 
 impl Arguments {
+    /// The format asked for last, or YAML if none was.
     fn format(&self) -> Format {
         if self.json {
             Format::Json
@@ -44,51 +38,80 @@ impl Arguments {
 
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    match run(&arguments) {
-        Ok(status) => ExitCode::from(status),
+    let status = match hostfacts::gather() {
+        Ok(facts) => report(
+            &facts,
+            arguments.format(),
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+        ),
         Err(error) => {
-            complain(&error.to_string());
-            ExitCode::FAILURE
+            complain(&mut io::stderr().lock(), &error.to_string());
+            Status::NothingGathered
+        }
+    };
+    status.into()
+}
+
+/// Prints the facts to `output`, says what went wrong to `complaints`, and
+/// gives the status to exit with.
+fn report(
+    facts: &Facts,
+    format: Format,
+    output: &mut impl Write,
+    complaints: &mut impl Write,
+) -> Status {
+    // The facts that could be gathered are still printed.
+    for error in &facts.errors {
+        complain(complaints, &error.to_string());
+    }
+    match output::write(facts, format, output) {
+        Ok(()) if facts.errors.is_empty() => Status::Complete,
+        Ok(()) => Status::SomeFactsMissing,
+        // Whatever was reading has gone, as `head` does once it has enough.
+        // That's nothing to complain of, but not everything was read.
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Status::ReaderLeft,
+        Err(error) => {
+            complain(complaints, &format!("writing the facts: {error}"));
+            Status::NotWritten
         }
     }
 }
 
-/// Gathers the facts and prints them, and gives the status to exit with.
-fn run(arguments: &Arguments) -> Result<u8, Box<dyn Error>> {
-    let facts = hostfacts::gather()?;
-    // The facts that could be gathered are still printed.
-    for error in &facts.errors {
-        complain(&error.to_string());
-    }
-    let printed = output::write(&facts, arguments.format(), &mut io::stdout().lock());
-    // Whatever was reading may stop early, as `head` does, which is no failure.
-    match printed {
-        Err(error) if error.kind() != ErrorKind::BrokenPipe => return Err(error.into()),
-        _ => {}
-    }
-    Ok(status(&facts))
-}
-
-/// The status to exit with once the facts are printed, so a script can tell a
-/// host that says less from one that couldn't be asked.
-fn status(facts: &Facts) -> u8 {
-    if facts.errors.is_empty() {
-        0
-    } else {
-        SOME_FACTS_MISSING
-    }
-}
-
 /// Says what went wrong. If nothing is listening, there's nobody to tell.
-fn complain(problem: &str) {
-    let _ = writeln!(io::stderr().lock(), "hostfacts: {problem}");
+fn complain(complaints: &mut impl Write, problem: &str) {
+    let _ = writeln!(complaints, "hostfacts: {problem}");
 }
 
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
+    use hostfacts::{Error, Fqdn};
 
     use super::*;
+
+    /// Something that can't be written to, for one reason or another.
+    struct Broken(ErrorKind);
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn facts() -> Facts {
+        let mut facts = hostfacts::gather_with(Fqdn::Skip).unwrap();
+        facts.errors.clear();
+        facts
+    }
+
+    fn text(written: Vec<u8>) -> String {
+        String::from_utf8(written).unwrap()
+    }
 
     #[test]
     fn the_arguments_are_declared_consistently() {
@@ -96,26 +119,76 @@ mod tests {
     }
 
     #[test]
-    fn yaml_is_printed_unless_json_is_asked_for() {
+    fn the_format_asked_for_last_is_the_one_printed() {
         let format = |arguments: &[&str]| Arguments::parse_from(arguments).format();
         assert_eq!(format(&["hostfacts"]), Format::Yaml);
         assert_eq!(format(&["hostfacts", "--yaml"]), Format::Yaml);
         assert_eq!(format(&["hostfacts", "--json"]), Format::Json);
-        // Asking for both is asking for neither.
-        assert!(Arguments::try_parse_from(["hostfacts", "--yaml", "--json"]).is_err());
+        // As when one is set in an alias and the other is typed after it.
+        assert_eq!(format(&["hostfacts", "--json", "--yaml"]), Format::Yaml);
+        assert_eq!(format(&["hostfacts", "--yaml", "--json"]), Format::Json);
     }
 
     #[test]
-    fn the_status_says_whether_every_fact_was_gathered() {
-        let mut facts = hostfacts::gather_with(hostfacts::Fqdn::Skip).unwrap();
-        facts.errors.clear();
-        assert_eq!(status(&facts), 0);
+    fn every_fact_gathered_is_printed_with_nothing_to_complain_of() {
+        let (mut output, mut complaints) = (Vec::new(), Vec::new());
+        let status = report(&facts(), Format::Yaml, &mut output, &mut complaints);
+        assert_eq!(status, Status::Complete);
+        assert!(text(output).starts_with("kernel: "));
+        assert!(complaints.is_empty());
+    }
 
+    #[test]
+    fn facts_that_could_not_be_gathered_are_said_and_the_rest_are_printed() {
+        let mut facts = facts();
         facts
             .errors
-            .push(hostfacts::Error::Interfaces("not today".to_string()));
-        assert_eq!(status(&facts), SOME_FACTS_MISSING);
-        // Not the status of a failure, nor of arguments that make no sense.
-        assert!(![0, 1, 2].contains(&SOME_FACTS_MISSING));
+            .push(Error::Interfaces("not today".to_string()));
+        let (mut output, mut complaints) = (Vec::new(), Vec::new());
+        let status = report(&facts, Format::Json, &mut output, &mut complaints);
+
+        assert_eq!(status, Status::SomeFactsMissing);
+        assert_eq!(
+            text(complaints),
+            "hostfacts: listing the interfaces: not today\n"
+        );
+        // What's printed is only the facts.
+        let printed: serde_json::Value = serde_json::from_str(&text(output)).unwrap();
+        assert!(printed["kernel"].is_string());
+    }
+
+    #[test]
+    fn a_reader_that_has_gone_is_not_complained_of_but_is_not_success() {
+        let mut complaints = Vec::new();
+        let mut gone = Broken(ErrorKind::BrokenPipe);
+        let status = report(&facts(), Format::Yaml, &mut gone, &mut complaints);
+        assert_eq!(status, Status::ReaderLeft);
+        assert!(complaints.is_empty());
+    }
+
+    #[test]
+    fn facts_that_cannot_be_written_are_not_facts_that_could_not_be_gathered() {
+        let mut complaints = Vec::new();
+        let mut full = Broken(ErrorKind::StorageFull);
+        let status = report(&facts(), Format::Yaml, &mut full, &mut complaints);
+        assert_eq!(status, Status::NotWritten);
+        let complaint = text(complaints);
+        assert!(
+            complaint.starts_with("hostfacts: writing the facts: "),
+            "{complaint}"
+        );
+    }
+
+    #[test]
+    fn a_complaint_nobody_can_hear_does_not_stop_the_facts() {
+        let mut facts = facts();
+        facts
+            .errors
+            .push(Error::Interfaces("not today".to_string()));
+        let mut output = Vec::new();
+        let mut deaf = Broken(ErrorKind::BrokenPipe);
+        let status = report(&facts, Format::Yaml, &mut output, &mut deaf);
+        assert_eq!(status, Status::SomeFactsMissing);
+        assert!(!output.is_empty());
     }
 }
