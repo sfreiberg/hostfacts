@@ -8,7 +8,66 @@ names wherever they make sense.
 
 It's early days. Nothing is published yet, and fact names may still change.
 
-The aim is to support Linux, macOS, Windows, FreeBSD and NetBSD.
+It's written for Linux, macOS, Windows, FreeBSD and NetBSD. So far it has only
+been run on macOS, Linux and Windows, and only the library exists. The
+command-line tool comes next.
+
+## Using the library
+
+```rust
+let facts = hostfacts::gather()?;
+println!("{} {}", facts.kernel, facts.os.architecture.unwrap_or_default());
+```
+
+`Facts` implements `serde::Serialize`, so it can be written out as JSON or
+anything else serde supports.
+
+If the interfaces can't be listed, `networking.interfaces` and the primary
+interface's facts are left out, and `facts.errors` says why.
+
+`gather()` asks the resolver for the host's fully qualified name, which can take
+up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
+`gather_with(Fqdn::Known(name))` takes a name you already have.
+
+To see everything for the machine you're on:
+
+```
+cargo run --example facts
+```
+
+## Where it differs from facter
+
+- `os.architecture` spells `x86_64` and `arm64` one way, whatever the system
+  calls them.
+- FreeBSD reports `processors.threads`, which facter doesn't. Its kernel doesn't
+  say how many sockets there are, so `physicalcount` and `cores` are left out,
+  and NetBSD reports none of the three.
+- Almost nothing is run to find a fact. Where facter runs `lscpu`,
+  `lsb_release` or `dhcpcd`, hostfacts reads the files those read, so
+  `os.distro` comes from `os-release` and a DHCP server from the client's
+  leases. The one exception is a Mac's DHCP server: only root can read its
+  leases, so `ipconfig` is asked, as facter asks it, and given two seconds to
+  answer.
+- A DHCP server is only reported for an address the interface still has, so a
+  lease left behind by an earlier setup names none. On Linux it's found for
+  systemd-networkd, `dhclient`, `dhcpcd` and older versions of NetworkManager.
+  NetworkManager's current client doesn't keep the server in its lease, so a
+  host it manages reports no `dhcp`, as with facter.
+- An interface's addresses are listed in order, so two runs agree. facter
+  lists them as the system does.
+- The primary interface is the one the system would leave by to reach another
+  network. The kernel is asked, as `ip route get` and `route get` ask it, and
+  Windows through `GetBestInterfaceEx`, so this follows every routing rule and
+  isn't read from a file. facter reads the default route. Two UDP sockets are
+  also pointed at documentation addresses (`192.0.2.1` and `2001:db8::1`) to
+  learn which address the host sends from. Nothing is sent through them.
+- An interface's `ip` is the address the host sends from, if that's one of its
+  own, and otherwise its first. Its `ip6` is never an IPv6 privacy address
+  when it has another that reaches as far, as those are replaced about daily.
+  facter takes the first of each. Every address is still listed under
+  `bindings` and `bindings6`. NetBSD's privacy addresses aren't told apart yet.
+- Sizes are given in bytes only.
+- `services` lists the installed Windows services. facter has no such fact.
 
 ## License
 
