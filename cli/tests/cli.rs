@@ -123,21 +123,20 @@ fn it_says_what_build_it_is() {
     let first = yaml.lines().next().unwrap();
     assert!(first.starts_with("version: "), "{first}");
     assert!(first.contains(env!("CARGO_PKG_VERSION")), "{first}");
-    assert!(
-        yaml.lines().any(|line| line.starts_with("rustc: ")),
-        "{yaml}"
-    );
-    assert!(
-        yaml.lines().any(|line| line.starts_with("built: ")),
-        "{yaml}"
-    );
 
     // In the other format, before the command or after it.
     for arguments in [["version", "-o", "json"], ["-o", "json", "version"]] {
         let build: serde_json::Value =
             serde_json::from_str(&printed(&hostfacts(&arguments))).unwrap();
         assert_eq!(build["version"], env!("CARGO_PKG_VERSION"));
-        assert!(build["rustc"].is_string() && build["built"].is_string());
+        // Whatever else the build knew of itself is said in words.
+        let said = build.as_object().unwrap();
+        assert!(said.values().all(serde_json::Value::is_string), "{build}");
+        let known = ["version", "commit", "rustc", "built"];
+        assert!(
+            said.keys().all(|name| known.contains(&name.as_str())),
+            "{build}"
+        );
         // The facts aren't printed with it.
         assert!(build.get("kernel").is_none());
     }

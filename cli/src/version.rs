@@ -3,17 +3,19 @@
 
 use serde::Serialize;
 
-/// What the build can note in place of something it couldn't find out, such as
-/// the commit when the source was copied without its history.
-const NOT_FOUND: &str = "VERGEN_IDEMPOTENT_OUTPUT";
+/// What the build notes in place of something it couldn't find out, such as
+/// the commit when the source was copied without its history. It has one for
+/// a build that's asked to come out the same every time, and one for the rest.
+const NOT_FOUND: [&str; 2] = ["VERGEN_IDEMPOTENT_OUTPUT", "VERGEN_UNAVAILABLE"];
 
 /// The build of the command that's running.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct BuildInfo {
     pub(crate) version: &'static str,
-    /// The commit it was built from, if the source had its history.
+    /// The commit it was built from, ending in `-dirty` if there were changes
+    /// that weren't committed. Left out if the source had no history.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) commit: Option<&'static str>,
+    pub(crate) commit: Option<String>,
     /// The version of the Rust compiler that built it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) rustc: Option<&'static str>,
@@ -23,20 +25,28 @@ pub(crate) struct BuildInfo {
 }
 
 impl BuildInfo {
+    /// The build script notes every one of these, so a name that's wrong here
+    /// doesn't compile.
     pub(crate) fn current() -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION"),
-            commit: found(option_env!("VERGEN_GIT_SHA")),
-            rustc: found(option_env!("VERGEN_RUSTC_SEMVER")),
-            built: found(option_env!("VERGEN_BUILD_TIMESTAMP")).map(to_the_second),
+            commit: commit(env!("VERGEN_GIT_SHA"), env!("VERGEN_GIT_DIRTY")),
+            rustc: found(env!("VERGEN_RUSTC_SEMVER")),
+            built: found(env!("VERGEN_BUILD_TIMESTAMP")).map(to_the_second),
         }
     }
 }
 
-/// What the build noted. For something it couldn't find out, it notes nothing
-/// at all, as where there's no `git` to ask, or notes that it couldn't.
-fn found(noted: Option<&'static str>) -> Option<&'static str> {
-    noted.filter(|noted| *noted != NOT_FOUND && !noted.is_empty())
+/// What the build noted, unless it noted that it couldn't find it out.
+fn found(noted: &'static str) -> Option<&'static str> {
+    (!noted.is_empty() && !NOT_FOUND.contains(&noted)).then_some(noted)
+}
+
+/// The commit, marked if the source had changes that weren't in it, as the
+/// command then isn't what that commit builds.
+fn commit(sha: &'static str, dirty: &'static str) -> Option<String> {
+    let changed = if dirty == "true" { "-dirty" } else { "" };
+    found(sha).map(|sha| format!("{sha}{changed}"))
 }
 
 /// A moment without its fraction of a second, which nobody wants of a build:
@@ -54,10 +64,23 @@ mod tests {
 
     #[test]
     fn what_the_build_could_not_find_out_is_left_out() {
-        assert_eq!(found(Some("1.96.0")), Some("1.96.0"));
-        assert_eq!(found(Some(NOT_FOUND)), None);
-        assert_eq!(found(Some("")), None);
-        assert_eq!(found(None), None);
+        assert_eq!(found("1.96.0"), Some("1.96.0"));
+        assert_eq!(found("VERGEN_IDEMPOTENT_OUTPUT"), None);
+        assert_eq!(found("VERGEN_UNAVAILABLE"), None);
+        assert_eq!(found(""), None);
+    }
+
+    #[test]
+    fn a_commit_is_marked_when_the_source_had_changes() {
+        assert_eq!(commit("60ddac6", "false").as_deref(), Some("60ddac6"));
+        assert_eq!(commit("60ddac6", "true").as_deref(), Some("60ddac6-dirty"));
+        // Nothing is said of changes to a commit that isn't known.
+        assert_eq!(commit("VERGEN_UNAVAILABLE", "true"), None);
+        assert_eq!(commit("VERGEN_UNAVAILABLE", "VERGEN_UNAVAILABLE"), None);
+        assert_eq!(
+            commit("60ddac6", "VERGEN_UNAVAILABLE").as_deref(),
+            Some("60ddac6")
+        );
     }
 
     #[test]
@@ -81,18 +104,22 @@ mod tests {
     fn this_build_says_what_it_is() {
         let build = BuildInfo::current();
         assert_eq!(build.version, env!("CARGO_PKG_VERSION"));
-        // The compiler and the time are always known. The commit is only known
-        // where the source has its history.
-        let rustc = build.rustc.unwrap();
-        assert!(rustc.split('.').count() >= 3, "{rustc}");
-        // Such as `2027-01-01T08:09:21Z`.
-        let built = build.built.unwrap();
-        assert_eq!(built.len(), 20, "{built}");
-        assert!(built.starts_with("20") && built.ends_with('Z'), "{built}");
+        // Each of the rest is known to most builds and not to all: a copy of
+        // the source with no history has no commit, and a build that's asked
+        // to come out the same every time doesn't say when it was.
+        if let Some(rustc) = build.rustc {
+            assert!(rustc.split('.').count() >= 3, "{rustc}");
+        }
+        if let Some(built) = build.built {
+            // Such as `2027-01-01T08:09:21Z`, in whatever year it's said to be.
+            assert_eq!(built.len(), 20, "{built}");
+            assert!(built.ends_with('Z') && built.contains('T'), "{built}");
+        }
         if let Some(commit) = build.commit {
-            assert_eq!(commit.len(), 40, "{commit}");
+            let sha = commit.strip_suffix("-dirty").unwrap_or(&commit);
+            assert!(sha.len() >= 7, "{commit}");
             assert!(
-                commit.chars().all(|digit| digit.is_ascii_hexdigit()),
+                sha.chars().all(|digit| digit.is_ascii_hexdigit()),
                 "{commit}"
             );
         }

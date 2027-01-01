@@ -18,7 +18,12 @@ use crate::version::BuildInfo;
 /// Prints facts about this machine: its system, processors, memory, names,
 /// addresses and hardware.
 #[derive(Debug, Parser)]
-#[command(name = "hostfacts", version, after_help = Status::table())]
+#[command(
+    name = "hostfacts",
+    version,
+    propagate_version = true,
+    after_help = Status::table()
+)]
 struct Arguments {
     /// The format to print in. If it's given more than once, the last one
     /// counts
@@ -41,25 +46,39 @@ struct Arguments {
 enum Command {
     /// Print the version, the commit it was built from, the Rust compiler that
     /// built it, and when
+    #[command(after_help = Status::table())]
     Version,
 }
 
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let (output, complaints) = (&mut io::stdout().lock(), &mut io::stderr().lock());
     let status = match arguments.command {
-        Some(Command::Version) => {
-            print(&BuildInfo::current(), arguments.output, output, complaints)
-        }
+        Some(Command::Version) => print_to_the_terminal(&BuildInfo::current(), arguments.output),
+        // Nothing is held while the facts are gathered, so anything else
+        // that has something to say can say it.
         None => match hostfacts::gather() {
-            Ok(facts) => report(&facts, arguments.output, output, complaints),
+            Ok(facts) => report(
+                &facts,
+                arguments.output,
+                &mut io::stdout().lock(),
+                &mut io::stderr().lock(),
+            ),
             Err(error) => {
-                complain(complaints, &error.to_string());
+                complain(&mut io::stderr().lock(), &error.to_string());
                 Status::NothingGathered
             }
         },
     };
     status.into()
+}
+
+fn print_to_the_terminal(printed: &impl Serialize, format: Format) -> Status {
+    print(
+        printed,
+        format,
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    )
 }
 
 /// Prints the facts to `output`, says what went wrong to `complaints`, and
@@ -180,6 +199,24 @@ mod tests {
         assert_eq!(parsed(&["hostfacts", "version", "-o", "json"]), json);
         assert_eq!(parsed(&["hostfacts", "-o", "json", "version"]), json);
         assert!(Arguments::try_parse_from(["hostfacts", "no-such-command"]).is_err());
+    }
+
+    #[test]
+    fn the_subcommand_says_the_version_and_the_statuses_too() {
+        use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
+
+        let asked = |arguments: &[&str]| Arguments::try_parse_from(arguments).unwrap_err();
+        assert_eq!(
+            asked(&["hostfacts", "version", "--version"]).kind(),
+            DisplayVersion
+        );
+        assert_eq!(
+            asked(&["hostfacts", "version", "-V"]).kind(),
+            DisplayVersion
+        );
+        let help = asked(&["hostfacts", "version", "--help"]);
+        assert_eq!(help.kind(), DisplayHelp);
+        assert!(help.to_string().contains("Exit status:"), "{help}");
     }
 
     #[test]
