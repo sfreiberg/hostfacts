@@ -99,7 +99,8 @@ fn the_default_route_leaves_by_the_primary_interface() {
     // The default route with the least to pay, counting the interface's own
     // cost, as Windows chooses between them.
     let routes = powershell(
-        "Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | \
+        "Get-NetRoute -AddressFamily IPv4 | \
+         Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } | \
          Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | \
          Select-Object -First 1 -ExpandProperty InterfaceAlias",
     );
@@ -137,8 +138,8 @@ fn an_interface_is_not_known_by_a_privacy_address_when_it_has_one_that_lasts() {
     // Each address a router gave the start of, by its interface, and whether
     // Windows made up the rest at random, as it does for the ones it replaces.
     let listed = powershell(
-        "Get-NetIPAddress -AddressFamily IPv6 -PrefixOrigin RouterAdvertisement \
-         -ErrorAction SilentlyContinue | \
+        "Get-NetIPAddress -AddressFamily IPv6 | \
+         Where-Object { $_.PrefixOrigin -eq 'RouterAdvertisement' } | \
          ForEach-Object { $_.InterfaceAlias + '|' + $_.IPAddress + '|' + $_.SuffixOrigin }",
     );
     for (name, interface) in facts().networking.interfaces.unwrap() {

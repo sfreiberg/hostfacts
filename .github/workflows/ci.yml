@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A pull request's newer push replaces its older one. Every push to main is
+# checked by itself.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  formatting:
+    name: Formatting
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable && rustup default stable && rustup component add rustfmt
+      - run: cargo fmt --check
+
+  test:
+    name: Clippy and tests on ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, runner: ubuntu-26.04 }
+          - { name: Linux on Arm, runner: ubuntu-26.04-arm }
+          - { name: macOS, runner: macos-26 }
+          - { name: macOS on Intel, runner: macos-26-intel }
+          - { name: Windows, runner: windows-latest }
+          - { name: Windows on Arm, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable && rustup default stable && rustup component add clippy
+      - run: cargo clippy --all-targets -- -D warnings
+      # The tests run even if clippy found something, so one doesn't hide the other.
+      - run: cargo test
+        if: ${{ !cancelled() }}
+
+  # The BSDs' own code is checked from Linux, with the same clippy as the rest.
+  bsd-clippy:
+    name: Clippy for ${{ matrix.name }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: FreeBSD, target: x86_64-unknown-freebsd }
+          - { name: NetBSD, target: x86_64-unknown-netbsd }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable && rustup default stable && rustup component add clippy
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+
+  # GitHub has no runners for the BSDs, so each runs in a virtual machine on a
+  # Linux one. The machine is kept once Rust is installed, so later runs start
+  # from there.
+  freebsd:
+    name: Tests on FreeBSD
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45 # v1.6.2
+        with:
+          envs: CARGO_TERM_COLOR
+          copyback: false
+          cache-after-prepare: true
+          prepare: pkg install -y rust
+          run: cargo test
+
+  netbsd:
+    name: Tests on NetBSD
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: vmactions/netbsd-vm@21339cf88be0feed8dbf0021713e38f0af80efb0 # v1.5.5
+        with:
+          envs: CARGO_TERM_COLOR
+          copyback: false
+          cache-after-prepare: true
+          prepare: /usr/sbin/pkg_add rust
+          run: cargo test
