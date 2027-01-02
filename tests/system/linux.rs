@@ -239,15 +239,12 @@ fn what_the_host_runs_inside_agrees_with_its_kind() {
 }
 
 #[test]
-fn the_host_has_been_up_as_long_as_the_kernel_says() {
-    let facts = facts();
-    // A Docker container is given how long it has been up itself.
-    if facts.virtualization == hostfacts::Virtualization::Docker {
-        return;
-    }
-    let kernels = std::fs::read_to_string("/proc/uptime").unwrap();
-    let kernels: f64 = kernels.split_whitespace().next().unwrap().parse().unwrap();
-    // The two are read moments apart, and never the fact before the other.
-    let apart = kernels - facts.system_uptime.unwrap().seconds as f64;
-    assert!((0.0..60.0).contains(&apart), "{apart}");
+fn the_host_has_been_up_as_long_as_its_first_process() {
+    // Which `ps` works out too, on a machine and in a container alike. The
+    // two are asked moments apart.
+    let first_process: i64 = output_of("ps", &["-o", "etimes=", "-p", "1"])
+        .parse()
+        .unwrap();
+    let up = i64::try_from(facts().system_uptime.unwrap().seconds).unwrap();
+    assert!((up - first_process).abs() < 60, "{up} and {first_process}");
 }

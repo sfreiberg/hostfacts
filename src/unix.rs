@@ -6,8 +6,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use sysinfo::System;
 
+use crate::Processors;
 use crate::os::{self, Release};
-use crate::{Processors, Virtualization};
 
 /// How a host's processors are made up, where the system says.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -20,10 +20,9 @@ pub(crate) struct Topology {
 /// Asks the resolver for a host's canonical name.
 pub(crate) const AI_CANONNAME: i32 = libc::AI_CANONNAME;
 
-/// How many seconds the host has been up, if the kernel says. Only Linux
-/// goes by the kind of machine it is.
-pub(crate) fn uptime(_kind: Virtualization) -> Option<u64> {
-    System::uptime().ok()
+/// How many seconds the host has been up, or why the kernel won't say.
+pub(crate) fn uptime() -> Result<u64, String> {
+    System::uptime().map_err(|error| error.to_string())
 }
 
 /// The kernel's release, as `uname -r` prints it.

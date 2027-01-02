@@ -213,8 +213,14 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   `generic`, where facter passes the name on. NetBSD's kinds are given
   facter's names from other systems, as facter doesn't run there.
 - `system_uptime` is asked of the kernel. facter runs `cat`, `sysctl` or
-  `uptime` for it, and in a Docker container `ps`, where the time since the
-  container's first process started is read from `/proc` here.
+  `uptime` for it. On Linux it's how long ago the first process started,
+  which in a container is how long the container has been up. facter gives
+  that for Docker's containers alone, by running `ps`, and the machine's
+  uptime for every other kind.
+- A few facts are different every time they're gathered: `system_uptime`,
+  and how full each of the `mountpoints` is. They're gathered with the rest,
+  as in facter. Whoever keeps facts to see what has changed decides what to
+  make of those.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 - In `mountpoints`, a filesystem on Linux gets a second to say how full it

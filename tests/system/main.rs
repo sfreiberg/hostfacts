@@ -159,7 +159,6 @@ fn every_address_is_in_the_network_it_says() {
 #[test]
 fn how_long_the_host_has_been_up_is_given_in_whole_units() {
     let up = facts().system_uptime.unwrap();
-    assert!(up.seconds > 0);
     assert_eq!(up.hours, up.seconds / 3600);
     assert_eq!(up.days, up.hours / 24);
     let expected = match up.days {

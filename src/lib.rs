@@ -1,7 +1,12 @@
-//! What a host is, as opposed to what it's doing: its system, processors, memory,
-//! names, addresses, hardware, what it has mounted and whether it's a virtual
-//! machine. The facts are named as facter names them, except where [`Facts`] says
-//! otherwise.
+//! Facts about a host: its system, processors, memory, names, addresses,
+//! hardware, what it has mounted and whether it's a virtual machine. The facts
+//! are named as facter names them, except where [`Facts`] says otherwise.
+//!
+//! Most say what the host is and stay the same from one day to the next. A few
+//! say what it's doing and are different every time they're gathered, such as
+//! how long it's been up and how full its filesystems are. They're gathered
+//! with the rest, as in facter, and whoever keeps facts to see what has
+//! changed decides what to make of those.
 
 pub mod hypervisors;
 mod mountpoints;
@@ -99,6 +104,9 @@ pub enum Error {
     Interfaces(String),
     /// What's mounted couldn't be listed, so there are no `mountpoints`.
     Mountpoints(String),
+    /// The kernel wouldn't say how long it's been up, so there's no
+    /// `system_uptime`.
+    Uptime(String),
 }
 
 impl fmt::Display for Error {
@@ -107,6 +115,7 @@ impl fmt::Display for Error {
             Self::System(why) => write!(formatter, "gathering facts: {why}"),
             Self::Interfaces(why) => write!(formatter, "listing the interfaces: {why}"),
             Self::Mountpoints(why) => write!(formatter, "listing what's mounted: {why}"),
+            Self::Uptime(why) => write!(formatter, "asking how long it's been up: {why}"),
         }
     }
 }
@@ -169,8 +178,8 @@ pub struct Facts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystems: Option<String>,
     /// How long the host has been up, which is different every time it's
-    /// asked. In a Docker container it's how long the container has been
-    /// up. Left out if the kernel doesn't say.
+    /// asked. In a container on Linux it's how long the container has been
+    /// up. Left out if the kernel won't say, which `errors` then says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_uptime: Option<SystemUptime>,
     /// The services Windows has installed, by the names it knows them by, such as
@@ -306,6 +315,13 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         }
         None => None,
     };
+    let system_uptime = match platform::uptime() {
+        Ok(seconds) => Some(SystemUptime::from_seconds(seconds)),
+        Err(why) => {
+            errors.push(Error::Uptime(why));
+            None
+        }
+    };
     let dmi = dmi();
     let machine = platform::virtualization(&dmi);
     let kernelrelease = platform::kernel_release();
@@ -336,7 +352,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         hypervisors: machine.inside,
         mountpoints,
         filesystems: mounts.filesystems,
-        system_uptime: platform::uptime(machine.kind).map(SystemUptime::from_seconds),
+        system_uptime,
         services: platform::services(),
         errors,
     })
