@@ -11,7 +11,7 @@
 
 hostfacts reports facts about the machine it runs on: the operating system,
 processors, memory, hostname, network addresses, hardware, mounted
-filesystems and whether it's a virtual machine. It's a Rust
+filesystems, whether it's a virtual machine and how long it's been up. It's a Rust
 library with a command-line tool on top, along the lines of Puppet's
 [facter](https://github.com/puppetlabs/facter), and it uses facter's fact
 names wherever they make sense.
@@ -212,6 +212,9 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   the kernel's `vbox`, and a kind the kernel names that isn't known here is
   `generic`, where facter passes the name on. NetBSD's kinds are given
   facter's names from other systems, as facter doesn't run there.
+- `system_uptime` is asked of the kernel. facter runs `cat`, `sysctl` or
+  `uptime` for it, and in a Docker container `ps`, where the time since the
+  container's first process started is read from `/proc` here.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 - In `mountpoints`, a filesystem on Linux gets a second to say how full it

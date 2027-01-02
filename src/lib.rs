@@ -7,6 +7,7 @@ pub mod hypervisors;
 mod mountpoints;
 mod networking;
 mod os;
+mod uptime;
 mod virtualization;
 
 #[cfg(not(any(
@@ -85,6 +86,7 @@ pub use hypervisors::Hypervisors;
 pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
+pub use uptime::SystemUptime;
 pub use virtualization::Virtualization;
 
 /// Why facts couldn't be gathered.
@@ -166,6 +168,11 @@ pub struct Facts {
     /// the kinds a Mac has mounted. The others don't say, as in facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystems: Option<String>,
+    /// How long the host has been up, which is the one fact here that's
+    /// different every time. In a Docker container it's how long the
+    /// container has been up. Left out if the kernel doesn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_uptime: Option<SystemUptime>,
     /// The services Windows has installed, by the names it knows them by, such as
     /// `W3SVC`. Other systems don't list theirs yet.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -329,6 +336,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         hypervisors: machine.inside,
         mountpoints,
         filesystems: mounts.filesystems,
+        system_uptime: platform::uptime(machine.kind).map(SystemUptime::from_seconds),
         services: platform::services(),
         errors,
     })
@@ -419,10 +427,12 @@ mod tests {
     fn gathering_twice_gives_the_same_facts() {
         // Whoever keeps a history of these would fill it with false changes. The
         // resolver is left out, as it can answer one time and be too slow the next.
-        // Nor is what's mounted, as how full it is changes by the moment.
+        // Nor is what's mounted, as how full it is changes by the moment, nor
+        // how long the host has been up.
         let named = || {
             let mut facts = gather_named(Some("web-1"), Some("web-1.example.com")).unwrap();
             facts.mountpoints = None;
+            facts.system_uptime = None;
             facts
         };
         assert_eq!(named(), named());
