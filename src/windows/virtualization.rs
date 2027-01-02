@@ -3,11 +3,8 @@
 
 use crate::Dmi;
 use crate::Virtualization::{self, *};
-use crate::guest_rules::{of_amazons, of_maker, of_processor};
-use crate::hypervisors::{
-    HyperV as OnHyperV, Hypervisors, Kvm as OnKvm, VirtualBox as OnVirtualBox, Vmware as OnVmware,
-    Xen as OnXen, XenContext,
-};
+use crate::guest_rules::{of_amazons, of_maker, of_processor, whose_kvm};
+use crate::hypervisors::{self as inside, Hypervisors, XenContext};
 use crate::virtualization::Machine;
 
 /// What the models of virtual machines start with, and the kind each is.
@@ -39,17 +36,13 @@ pub(crate) fn virtualization(dmi: &Dmi) -> Machine {
 fn hypervisors(kind: Virtualization, manufacturer: &str, model: &str) -> Option<Hypervisors> {
     let on = |named| kind == named;
     let hypervisors = Hypervisors {
-        hyperv: on(HyperV).then_some(OnHyperV {}),
+        hyperv: on(HyperV).then_some(inside::HyperV {}),
         // KVM is behind Google's machines and OpenStack's as well as its own.
-        kvm: matches!(kind, Kvm | Gce | OpenStack).then(|| OnKvm {
-            google: manufacturer == "Google",
-            openstack: model.starts_with("OpenStack"),
-            amazon: manufacturer.starts_with("Amazon"),
-        }),
-        virtualbox: on(VirtualBox).then_some(OnVirtualBox {}),
-        vmware: on(Vmware).then_some(OnVmware {}),
+        kvm: matches!(kind, Kvm | Gce | OpenStack).then(|| whose_kvm(manufacturer, model)),
+        virtualbox: on(VirtualBox).then_some(inside::VirtualBox {}),
+        vmware: on(Vmware).then_some(inside::Vmware {}),
         // A domain Xen makes up the hardware for is named so by its maker.
-        xen: on(Xen).then(|| OnXen {
+        xen: on(Xen).then(|| inside::Xen {
             context: if model.starts_with("HVM") {
                 XenContext::Hvm
             } else {
@@ -162,11 +155,11 @@ mod tests {
         assert_eq!(hypervisors(Qemu, "QEMU", "Standard PC"), None);
 
         let hyperv = hypervisors(HyperV, "Microsoft Corporation", "Virtual Machine");
-        assert_eq!(hyperv.unwrap().hyperv, Some(OnHyperV {}));
+        assert_eq!(hyperv.unwrap().hyperv, Some(inside::HyperV {}));
         let kvm = |kind, manufacturer: &str, model: &str| {
             hypervisors(kind, manufacturer, model).unwrap().kvm.unwrap()
         };
-        assert_eq!(kvm(Kvm, "QEMU", "Standard PC"), OnKvm::default());
+        assert_eq!(kvm(Kvm, "QEMU", "Standard PC"), inside::Kvm::default());
         assert!(kvm(Gce, "Google", "Google Compute Engine").google);
         assert!(kvm(OpenStack, "OpenStack Foundation", "OpenStack Nova").openstack);
         assert!(kvm(Kvm, "Amazon EC2", "t3.micro").amazon);

@@ -1,6 +1,9 @@
 //! What the host runs inside, each with what's known of it. They're named as
 //! facter names them, and a host can be in more than one: a container on a
 //! virtual machine has both.
+//!
+//! [`Hypervisors`] is the fact. The rest are what it has for each, and share
+//! their names with the kinds of machine in [`crate::Virtualization`].
 
 use serde::Serialize;
 

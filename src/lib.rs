@@ -3,7 +3,7 @@
 //! machine. The facts are named as facter names them, except where [`Facts`] says
 //! otherwise.
 
-mod hypervisors;
+pub mod hypervisors;
 mod mountpoints;
 mod networking;
 mod os;
@@ -81,10 +81,7 @@ use std::fmt;
 use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
-pub use hypervisors::{
-    Docker, HyperV, Hypervisors, Kvm, Lxc, OpenVz, SystemdNspawn, VirtualBox, Vmware, Xen,
-    XenContext,
-};
+pub use hypervisors::Hypervisors;
 pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};

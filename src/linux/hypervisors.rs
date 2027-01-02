@@ -1,11 +1,8 @@
 //! What a Linux host runs inside, from the same signs its kind is told by.
 
 use crate::Virtualization::{self, *};
-use crate::hypervisors::{
-    Docker as InDocker, HyperV as OnHyperV, Hypervisors, Kvm as OnKvm, Lxc as InLxc, OpenVz,
-    SystemdNspawn as InSystemdNspawn, VirtualBox as OnVirtualBox, Vmware as OnVmware, Xen as OnXen,
-    XenContext,
-};
+use crate::guest_rules::whose_kvm;
+use crate::hypervisors::{self as inside, Hypervisors, OpenVz, XenContext};
 use crate::linux::signs::{Hardware, Signs};
 
 /// Who makes the devices Xen gives a domain it makes up the hardware for.
@@ -23,47 +20,42 @@ pub(super) fn hypervisors(
     let in_container = |kind| container == Some(kind);
     let on = |kind| machine == kind;
     let hypervisors = Hypervisors {
-        docker: in_container(Docker).then(|| InDocker {
+        docker: in_container(Docker).then(|| inside::Docker {
             id: text(signs.docker_id()),
         }),
-        lxc: in_container(Lxc).then(|| InLxc {
+        lxc: in_container(Lxc).then(|| inside::Lxc {
             name: text(signs.lxc_name()),
         }),
-        systemd_nspawn: in_container(SystemdNspawn).then(|| InSystemdNspawn {
+        systemd_nspawn: in_container(SystemdNspawn).then(|| inside::SystemdNspawn {
             id: signs.machine_id.clone(),
         }),
-        hyperv: on(HyperV).then_some(OnHyperV {}),
+        hyperv: on(HyperV).then_some(inside::HyperV {}),
         kvm: kvm(signs, machine),
         openvz: signs.openvz_number().map(|id| OpenVz { id, host: id == 0 }),
-        virtualbox: on(VirtualBox).then_some(OnVirtualBox {}),
-        vmware: on(Vmware).then_some(OnVmware {}),
+        virtualbox: on(VirtualBox).then_some(inside::VirtualBox {}),
+        vmware: on(Vmware).then_some(inside::Vmware {}),
         xen: matches!(machine, XenHost | XenGuest | XenHvm).then(|| xen(signs, machine, hardware)),
     };
     (!hypervisors.is_empty()).then_some(hypervisors)
 }
 
-/// KVM is behind Google's machines and OpenStack's as well as its own, and
-/// the machine's maker says whose it is.
-fn kvm(signs: &Signs, machine: Virtualization) -> Option<OnKvm> {
+/// A machine is on KVM if that's its kind, or if it's Google's, or if it's
+/// named for OpenStack.
+fn kvm(signs: &Signs, machine: Virtualization) -> Option<inside::Kvm> {
     let product = signs.product.as_deref().unwrap_or_default();
-    let maker = signs.maker();
     let is_kvm = matches!(machine, Kvm | Gce) || product.contains("OpenStack");
-    is_kvm.then(|| OnKvm {
-        google: maker == "Google",
-        openstack: maker.starts_with("OpenStack"),
-        amazon: maker.starts_with("Amazon"),
-    })
+    is_kvm.then(|| whose_kvm(signs.maker(), product))
 }
 
 /// A domain Xen makes up the hardware for is told so by its processor, is
 /// named so by its maker, or has a device of Xen's. Any other is one whose
 /// kernel knows it's Xen's.
-fn xen(signs: &Signs, machine: Virtualization, hardware: &impl Hardware) -> OnXen {
+fn xen(signs: &Signs, machine: Virtualization, hardware: &impl Hardware) -> inside::Xen {
     let product = signs.product.as_deref().unwrap_or_default();
     let made_up = machine == XenHvm
         || product.contains("HVM domU")
         || hardware.devices().any(|device| device.vendor == XEN_VENDOR);
-    OnXen {
+    inside::Xen {
         context: if made_up {
             XenContext::Hvm
         } else {
@@ -129,7 +121,7 @@ mod tests {
         assert_eq!(known.id.as_deref(), Some("0a1b2c"));
         // One that's only told by the file Docker leaves has no more to give.
         let unnamed = inside(&Signs::default(), Some(Docker), Physical);
-        assert_eq!(unnamed.docker, Some(InDocker { id: None }));
+        assert_eq!(unnamed.docker, Some(inside::Docker { id: None }));
 
         let lxc = Signs {
             cgroups: "12:devices:/lxc/web-1/init.scope\n".to_string(),
@@ -154,32 +146,35 @@ mod tests {
         let signs = made("QEMU", "Standard PC (Q35 + ICH9, 2009)");
         let both = inside(&signs, Some(Docker), Kvm);
         assert!(both.docker.is_some());
-        assert_eq!(both.kvm, Some(OnKvm::default()));
+        assert_eq!(both.kvm, Some(inside::Kvm::default()));
     }
 
     #[test]
     fn kvm_says_whose_it_is() {
         let whose =
             |maker: &str, product: &str, machine| inside(&made(maker, product), None, machine).kvm;
-        let google = OnKvm {
+        let google = inside::Kvm {
             google: true,
-            ..OnKvm::default()
+            ..inside::Kvm::default()
         };
         assert_eq!(whose("Google", "Google Compute Engine", Gce), Some(google));
-        let amazon = OnKvm {
+        let amazon = inside::Kvm {
             amazon: true,
-            ..OnKvm::default()
+            ..inside::Kvm::default()
         };
         assert_eq!(whose("Amazon EC2", "t3.micro", Kvm), Some(amazon));
-        let openstack = OnKvm {
+        let openstack = inside::Kvm {
             openstack: true,
-            ..OnKvm::default()
+            ..inside::Kvm::default()
         };
         assert_eq!(
             whose("OpenStack Foundation", "OpenStack Nova", Kvm),
             Some(openstack)
         );
-        assert_eq!(whose("QEMU", "Standard PC", Kvm), Some(OnKvm::default()));
+        assert_eq!(
+            whose("QEMU", "Standard PC", Kvm),
+            Some(inside::Kvm::default())
+        );
         // One of Amazon's that's a whole machine to itself isn't KVM's.
         assert_eq!(whose("Amazon EC2", "c5.metal", Physical), None);
         assert_eq!(whose("QEMU", "QEMU Virtual Machine", Qemu), None);
@@ -188,12 +183,12 @@ mod tests {
     #[test]
     fn a_machine_of_another_kind_is_given_by_its_name() {
         let host = made("", "");
-        assert_eq!(inside(&host, None, HyperV).hyperv, Some(OnHyperV {}));
+        assert_eq!(inside(&host, None, HyperV).hyperv, Some(inside::HyperV {}));
         assert_eq!(
             inside(&host, None, VirtualBox).virtualbox,
-            Some(OnVirtualBox {})
+            Some(inside::VirtualBox {})
         );
-        assert_eq!(inside(&host, None, Vmware).vmware, Some(OnVmware {}));
+        assert_eq!(inside(&host, None, Vmware).vmware, Some(inside::Vmware {}));
     }
 
     #[test]

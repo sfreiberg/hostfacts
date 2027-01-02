@@ -2,6 +2,7 @@
 //! Windows are given the same names and go by the same rules.
 
 use crate::Virtualization::{self, *};
+use crate::hypervisors;
 
 /// The kind of machine one of Amazon's is, by the size it's named for. Its
 /// newer ones run on KVM. One that's a whole machine to itself, such as a
@@ -18,6 +19,16 @@ pub(crate) fn of_processor(says: Option<Virtualization>, maker: &str) -> Option<
     match says {
         Some(HyperV) => of_maker(maker).or(says),
         says => says,
+    }
+}
+
+/// Whose KVM a machine is on, going by who made it and what they call it.
+/// KVM is behind Google's machines and OpenStack's as well as its own.
+pub(crate) fn whose_kvm(maker: &str, product: &str) -> hypervisors::Kvm {
+    hypervisors::Kvm {
+        google: maker == "Google",
+        openstack: maker.starts_with("OpenStack") || product.starts_with("OpenStack"),
+        amazon: maker.starts_with("Amazon"),
     }
 }
 
@@ -47,6 +58,17 @@ mod tests {
         assert_eq!(of_processor(Some(Kvm), "QEMU"), Some(Kvm));
         assert_eq!(of_processor(Some(Physical), "QEMU"), Some(Physical));
         assert_eq!(of_processor(None, "QEMU"), None);
+    }
+
+    #[test]
+    fn kvm_says_whose_it_is() {
+        let none = hypervisors::Kvm::default();
+        assert_eq!(whose_kvm("QEMU", "Standard PC"), none);
+        assert!(whose_kvm("Google", "Google Compute Engine").google);
+        assert!(whose_kvm("Amazon EC2", "t3.micro").amazon);
+        assert!(whose_kvm("OpenStack Foundation", "OpenStack Nova").openstack);
+        // Whichever of the two names it.
+        assert!(whose_kvm("Red Hat", "OpenStack Compute").openstack);
     }
 
     #[test]

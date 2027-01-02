@@ -15,7 +15,7 @@ use crate::Dmi;
 use crate::Virtualization::{self, *};
 use crate::guest_rules::{of_amazons, of_maker, of_processor};
 use crate::linux::hypervisors::hypervisors;
-use crate::linux::signs::{Device, Hardware, Signs, ThisHost, after, group};
+use crate::linux::signs::{Device, Hardware, Signs, ThisHost};
 use crate::virtualization::Machine;
 
 /// What a virtual machine's name has in it, and the kind each is. The first
@@ -127,28 +127,6 @@ impl Signs {
         microsofts.then_some(Wsl)
     }
 
-    /// What Docker knows the container by, which its control groups are
-    /// kept under.
-    pub(super) fn docker_id(&self) -> Option<&str> {
-        let mut groups = self.cgroups.lines().filter_map(group);
-        groups.find_map(|group| after(group, "docker/"))
-    }
-
-    /// What LXC calls the container, which its control groups are kept
-    /// under.
-    pub(super) fn lxc_name(&self) -> Option<&str> {
-        let mut groups = self.cgroups.lines().filter_map(group);
-        groups.find_map(|group| {
-            let name = group.strip_prefix("/lxc/")?.split('/').next()?;
-            (!name.is_empty()).then_some(name)
-        })
-    }
-
-    /// Who made the machine, or nothing if that isn't said.
-    pub(super) fn maker(&self) -> &str {
-        self.maker.as_deref().unwrap_or_default()
-    }
-
     /// The kind the processor says, if it's of a kind that says, which
     /// settles it: one that nothing provides is a physical machine's. Xen
     /// only shows itself this way to a domain it makes up the hardware for.
@@ -177,14 +155,6 @@ impl Signs {
         }
     }
 
-    /// The number OpenVZ gives this container, or this host.
-    pub(super) fn openvz_number(&self) -> Option<u64> {
-        if !self.openvz {
-            return None;
-        }
-        self.status_of(&["envID:"])?.parse().ok()
-    }
-
     /// Linux-VServer does the same, under either of two names.
     fn vserver(&self) -> Option<Virtualization> {
         match self.status_of(&["s_context:", "VxID:"])? {
@@ -202,12 +172,6 @@ impl Signs {
         } else {
             (self.in_xen || self.xen_disk).then_some(XenGuest)
         }
-    }
-
-    /// Whether Xen lets this domain control the others.
-    pub(super) fn controls_xen(&self) -> bool {
-        let rights = self.xen_rights.as_deref().unwrap_or_default();
-        rights.contains("control_d")
     }
 
     /// A virtual machine's maker is its hypervisor, which names it after

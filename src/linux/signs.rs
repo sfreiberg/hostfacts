@@ -106,6 +106,42 @@ impl Signs {
         }
     }
 
+    /// What Docker knows the container by, which its control groups are
+    /// kept under.
+    pub(super) fn docker_id(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        groups.find_map(|group| after(group, "docker/"))
+    }
+
+    /// What LXC calls the container, which its control groups are kept
+    /// under.
+    pub(super) fn lxc_name(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        groups.find_map(|group| {
+            let name = group.strip_prefix("/lxc/")?.split('/').next()?;
+            (!name.is_empty()).then_some(name)
+        })
+    }
+
+    /// Who made the machine, or nothing if that isn't said.
+    pub(super) fn maker(&self) -> &str {
+        self.maker.as_deref().unwrap_or_default()
+    }
+
+    /// The number OpenVZ gives this container, or this host.
+    pub(super) fn openvz_number(&self) -> Option<u64> {
+        if !self.openvz {
+            return None;
+        }
+        self.status_of(&["envID:"])?.parse().ok()
+    }
+
+    /// Whether Xen lets this domain control the others.
+    pub(super) fn controls_xen(&self) -> bool {
+        let rights = self.xen_rights.as_deref().unwrap_or_default();
+        rights.contains("control_d")
+    }
+
     /// What the kernel says of this process under one of these names.
     pub(super) fn status_of(&self, names: &[&str]) -> Option<&str> {
         self.status.lines().find_map(|line| {
@@ -123,12 +159,12 @@ fn first_text(texts: &[u8]) -> Option<String> {
 
 /// The path of a control group, which comes after its number and what it
 /// controls, as in `12:devices:/docker/0a1b2c`.
-pub(super) fn group(line: &str) -> Option<&str> {
+fn group(line: &str) -> Option<&str> {
     line.splitn(3, ':').nth(2)
 }
 
 /// What a path goes on to say past something that's in it, if anything.
-pub(super) fn after<'a>(path: &'a str, part: &str) -> Option<&'a str> {
+fn after<'a>(path: &'a str, part: &str) -> Option<&'a str> {
     let (_, rest) = path.split_once(part)?;
     (!rest.is_empty()).then_some(rest)
 }
