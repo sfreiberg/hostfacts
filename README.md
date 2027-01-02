@@ -11,7 +11,7 @@
 
 hostfacts reports facts about the machine it runs on: the operating system,
 processors, memory, hostname, network addresses, hardware, mounted
-filesystems and whether it's a virtual machine. It's a Rust
+filesystems, whether it's a virtual machine and how long it's been up. It's a Rust
 library with a command-line tool on top, along the lines of Puppet's
 [facter](https://github.com/puppetlabs/facter), and it uses facter's fact
 names wherever they make sense.
@@ -214,6 +214,15 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   facter's names from other systems, as facter doesn't run there.
 - `timezone` is asked of the system's own record of its zones. It's the
   short name as it is now, so it changes when the clocks do, as in facter.
+- `system_uptime` is asked of the kernel. facter runs `cat`, `sysctl` or
+  `uptime` for it. On Linux it's how long ago the first process started,
+  which in a container is how long the container has been up. facter gives
+  that for Docker's containers alone, by running `ps`, and the machine's
+  uptime for every other kind.
+- A few facts are different every time they're gathered: `system_uptime`,
+  and how full each of the `mountpoints` is. They're gathered with the rest,
+  as in facter. Whoever keeps facts to see what has changed decides what to
+  make of those.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 - In `mountpoints`, a filesystem on Linux gets a second to say how full it

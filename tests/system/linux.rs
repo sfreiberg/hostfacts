@@ -237,3 +237,14 @@ fn what_the_host_runs_inside_agrees_with_its_kind() {
     }
     assert_eq!(inside.docker.is_some(), facts.virtualization == Docker);
 }
+
+#[test]
+fn the_host_has_been_up_as_long_as_its_first_process() {
+    // Which `ps` works out too, on a machine and in a container alike. The
+    // two are asked moments apart.
+    let first_process: i64 = output_of("ps", &["-o", "etimes=", "-p", "1"])
+        .parse()
+        .unwrap();
+    let up = i64::try_from(facts().system_uptime.unwrap().seconds).unwrap();
+    assert!((up - first_process).abs() < 60, "{up} and {first_process}");
+}

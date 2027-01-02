@@ -17,7 +17,7 @@ use crate::virtualization::Machine;
 use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
-pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services, timezone};
+pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services, timezone, uptime};
 
 pub(crate) const KERNEL: &str = "NetBSD";
 

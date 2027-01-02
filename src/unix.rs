@@ -42,6 +42,11 @@ pub(crate) fn timezone() -> Option<String> {
     crate::said(Some(name.to_string_lossy().into_owned()))
 }
 
+/// How many seconds the host has been up, or why the kernel won't say.
+pub(crate) fn uptime() -> Result<u64, String> {
+    System::uptime().map_err(|error| error.to_string())
+}
+
 /// The kernel's release, as `uname -r` prints it.
 pub(crate) fn kernel_release() -> Option<String> {
     named(|name| &name.release)
