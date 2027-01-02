@@ -168,9 +168,9 @@ pub struct Facts {
     /// the kinds a Mac has mounted. The others don't say, as in facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystems: Option<String>,
-    /// How long the host has been up, which is the one fact here that's
-    /// different every time. In a Docker container it's how long the
-    /// container has been up. Left out if the kernel doesn't say.
+    /// How long the host has been up, which is different every time it's
+    /// asked. In a Docker container it's how long the container has been
+    /// up. Left out if the kernel doesn't say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_uptime: Option<SystemUptime>,
     /// The services Windows has installed, by the names it knows them by, such as
