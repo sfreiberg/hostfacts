@@ -1,0 +1,213 @@
+# Builds the hostfacts command for every system it's written for, and publishes
+# a GitHub release when a version tag is pushed.
+#
+# A tag v1.2.3 is a production release, and v1.2.3-alpha.N, v1.2.3-beta.N or
+# v1.2.3-rc.N a pre-release, published as one; only production releases become
+# the latest. The tag has to match the version in Cargo.toml. Each release is
+# titled "hostfacts 1.2.3", with notes from the commits, its files, and their
+# SHA256SUMS.
+#
+# It runs for a version tag, and by hand from the Actions tab, which runs
+# everything except publishing. Either way it runs the whole of CI on that
+# commit too, and nothing is published unless that passes. It also runs for a
+# pull request that changes how a release is made, to try the change: the
+# builds and their checks, without CI a second time and without publishing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A tag's release is never stopped part-way. Anything else gives way to a
+# newer run of itself.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Work out the version
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "hostfacts-cli") | .version')
+          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[1-9][0-9]*)?$'; then
+            echo "::error::$version can't be released: a version is 1.2.3, or 1.2.3-alpha.N, -beta.N or -rc.N"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml, $version"
+            exit 1
+          fi
+          case $version in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  # The whole of CI, on every system, for this commit. It runs alongside the
+  # builds. A pull request has its own.
+  tests:
+    name: Tests
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  # Each is built on the system it's for, so it can be run there before it's
+  # packed. Linux's is fully static, so it runs on any distribution, Alpine and
+  # old ones included.
+  build:
+    name: Build for ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, target: x86_64-unknown-linux-musl, runner: ubuntu-26.04 }
+          - { name: Linux on Arm, target: aarch64-unknown-linux-musl, runner: ubuntu-26.04-arm }
+          - { name: macOS, target: aarch64-apple-darwin, runner: macos-26 }
+          - { name: macOS on Intel, target: x86_64-apple-darwin, runner: macos-26-intel }
+          - { name: Windows, target: x86_64-pc-windows-msvc, runner: windows-latest }
+          - { name: Windows on Arm, target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup update stable && rustup default stable && rustup target add "$TARGET"
+      - name: Install what a static build links with
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: cargo build --release --locked -p hostfacts-cli --target "$TARGET"
+      - name: Check it needs nothing else
+        if: contains(matrix.target, 'musl')
+        run: file "target/$TARGET/release/hostfacts" | tee /dev/stderr | grep -qE "static(ally|-pie) linked"
+      - run: packaging/check.sh "target/$TARGET/release" "$VERSION" "$(git rev-parse HEAD)"
+      - run: packaging/archive.sh "$VERSION" "$TARGET" "target/$TARGET/release" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  # GitHub has no runners for the BSDs, so each is built in a virtual machine
+  # on a Linux one, and runs on that release of the system and later ones.
+  freebsd:
+    name: Build for FreeBSD
+    needs: version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      TARGET: x86_64-unknown-freebsd
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45 # v1.6.2
+        with:
+          envs: CARGO_TERM_COLOR VERSION COMMIT
+          cache-after-prepare: true
+          prepare: pkg install -y rust git
+          # The build records its commit, which git refuses to read for
+          # another user's files.
+          run: |
+            git config --global --add safe.directory "$PWD"
+            cargo build --release --locked -p hostfacts-cli
+            packaging/check.sh target/release "$VERSION" "$COMMIT"
+      - run: packaging/archive.sh "$VERSION" "$TARGET" target/release dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.TARGET }}
+          path: dist/
+          if-no-files-found: error
+
+  netbsd:
+    name: Build for NetBSD
+    needs: version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      TARGET: x86_64-unknown-netbsd
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: vmactions/netbsd-vm@21339cf88be0feed8dbf0021713e38f0af80efb0 # v1.5.5
+        with:
+          envs: CARGO_TERM_COLOR VERSION COMMIT
+          cache-after-prepare: true
+          # Git needs a newer version of something the system comes with,
+          # which is only replaced when that's asked for.
+          prepare: /usr/sbin/pkg_add -uu rust git-base
+          run: |
+            git config --global --add safe.directory "$PWD"
+            cargo build --release --locked -p hostfacts-cli
+            packaging/check.sh target/release "$VERSION" "$COMMIT"
+      - run: packaging/archive.sh "$VERSION" "$TARGET" target/release dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.TARGET }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    if: github.ref_type == 'tag'
+    needs: [version, tests, build, freebsd, netbsd]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Note what each file should be
+        working-directory: release
+        run: |
+          sha256sum -- * > SHA256SUMS
+          ls -l
+      # Lets anyone check a download was built here, from this repository.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=
+          if [ "${{ needs.version.outputs.prerelease }}" = true ]; then
+            flags=--prerelease
+          fi
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --verify-tag --generate-notes --title "hostfacts $VERSION" $flags

@@ -1,9 +1,13 @@
 name: CI
 
+# It runs for pull requests and for pushes to main. The release workflow runs
+# it too, for the commit being released, and publishes nothing unless it
+# passes.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
