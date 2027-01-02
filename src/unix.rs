@@ -20,6 +20,28 @@ pub(crate) struct Topology {
 /// Asks the resolver for a host's canonical name.
 pub(crate) const AI_CANONNAME: i32 = libc::AI_CANONNAME;
 
+/// The short name of the timezone the host keeps its clock in, as it is
+/// now, such as `PST` or `PDT`, which is what `date +%Z` prints.
+pub(crate) fn timezone() -> Option<String> {
+    // SAFETY: given nowhere to write it, the time is only returned.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut local = MaybeUninit::<libc::tm>::uninit();
+    // SAFETY: both point at something of the size it reads and writes, and
+    // it says if it couldn't fill the second in.
+    if unsafe { libc::localtime_r(&now, local.as_mut_ptr()) }.is_null() {
+        return None;
+    }
+    // SAFETY: it said it filled it in.
+    let zone = unsafe { local.assume_init() }.tm_zone;
+    if zone.is_null() {
+        return None;
+    }
+    // SAFETY: it isn't null, and the system keeps the name it points at,
+    // which ends with a NUL, for as long as the program runs.
+    let name = unsafe { CStr::from_ptr(zone) };
+    crate::said(Some(name.to_string_lossy().into_owned()))
+}
+
 /// The kernel's release, as `uname -r` prints it.
 pub(crate) fn kernel_release() -> Option<String> {
     named(|name| &name.release)

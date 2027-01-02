@@ -166,6 +166,11 @@ pub struct Facts {
     /// the kinds a Mac has mounted. The others don't say, as in facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystems: Option<String>,
+    /// The name of the timezone the host keeps its clock in, as it is now:
+    /// a short one such as `PST` or `PDT`, or on Windows its own, such as
+    /// `Pacific Standard Time`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     /// The services Windows has installed, by the names it knows them by, such as
     /// `W3SVC`. Other systems don't list theirs yet.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -329,6 +334,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         hypervisors: machine.inside,
         mountpoints,
         filesystems: mounts.filesystems,
+        timezone: platform::timezone(),
         services: platform::services(),
         errors,
     })
