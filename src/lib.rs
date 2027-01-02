@@ -1,13 +1,20 @@
-//! What a host is, as opposed to what it's doing: its system, processors, memory,
-//! names, addresses, hardware, what it has mounted and whether it's a virtual
-//! machine. The facts are named as facter names them, except where [`Facts`] says
-//! otherwise.
+//! Facts about a host: its system, processors, memory, names, addresses,
+//! hardware, what it has mounted and whether it's a virtual machine. The facts
+//! are named as facter names them, except where [`Facts`] says otherwise.
+//!
+//! Most say what the host is and stay the same from one day to the next. A few
+//! say what it's doing and are different every time they're gathered, such as
+//! how long it's been up, how much it's had to do and how full its filesystems
+//! are. They're gathered
+//! with the rest, as in facter, and whoever keeps facts to see what has
+//! changed decides what to make of those.
 
 pub mod hypervisors;
 mod load;
 mod mountpoints;
 mod networking;
 mod os;
+mod uptime;
 mod virtualization;
 
 #[cfg(not(any(
@@ -87,6 +94,7 @@ pub use load::LoadAverages;
 pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
+pub use uptime::SystemUptime;
 pub use virtualization::Virtualization;
 
 /// Why facts couldn't be gathered.
@@ -102,6 +110,9 @@ pub enum Error {
     /// The kernel wouldn't say how much it's had to do, so there are no
     /// `load_averages`.
     LoadAverages(String),
+    /// The kernel wouldn't say how long it's been up, so there's no
+    /// `system_uptime`.
+    Uptime(String),
 }
 
 impl fmt::Display for Error {
@@ -111,6 +122,7 @@ impl fmt::Display for Error {
             Self::Interfaces(why) => write!(formatter, "listing the interfaces: {why}"),
             Self::Mountpoints(why) => write!(formatter, "listing what's mounted: {why}"),
             Self::LoadAverages(why) => write!(formatter, "asking for the load averages: {why}"),
+            Self::Uptime(why) => write!(formatter, "asking how long it's been up: {why}"),
         }
     }
 }
@@ -177,6 +189,11 @@ pub struct Facts {
     /// the kinds a Mac has mounted. The others don't say, as in facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystems: Option<String>,
+    /// How long the host has been up, which is different every time it's
+    /// asked. In a container on Linux it's how long the container has been
+    /// up. Left out if the kernel won't say, which `errors` then says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_uptime: Option<SystemUptime>,
     /// The services Windows has installed, by the names it knows them by, such as
     /// `W3SVC`. Other systems don't list theirs yet.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,6 +335,13 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         }
         None => None,
     };
+    let system_uptime = match platform::uptime() {
+        Ok(seconds) => Some(SystemUptime::from_seconds(seconds)),
+        Err(why) => {
+            errors.push(Error::Uptime(why));
+            None
+        }
+    };
     let dmi = dmi();
     let machine = platform::virtualization(&dmi);
     let kernelrelease = platform::kernel_release();
@@ -349,6 +373,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         load_averages,
         mountpoints,
         filesystems: mounts.filesystems,
+        system_uptime,
         services: platform::services(),
         errors,
     })
@@ -440,11 +465,12 @@ mod tests {
         // Whoever keeps a history of these would fill it with false changes. The
         // resolver is left out, as it can answer one time and be too slow the next.
         // Nor is what's mounted, as how full it is changes by the moment, nor
-        // how much the host has had to do.
+        // how much the host has had to do or how long it's been up.
         let named = || {
             let mut facts = gather_named(Some("web-1"), Some("web-1.example.com")).unwrap();
             facts.load_averages = None;
             facts.mountpoints = None;
+            facts.system_uptime = None;
             facts
         };
         assert_eq!(named(), named());

@@ -10,6 +10,7 @@ mod route;
 mod signs;
 mod space;
 mod topology;
+mod uptime;
 mod virtualization;
 
 use sysinfo::System;
@@ -22,6 +23,7 @@ pub(crate) use dhcp::dhcp_servers;
 pub(crate) use mounts::mounts;
 pub(crate) use privacy::privacy_addresses;
 pub(crate) use route::route_interface;
+pub(crate) use uptime::uptime;
 pub(crate) use virtualization::virtualization;
 
 pub(crate) const KERNEL: &str = "Linux";

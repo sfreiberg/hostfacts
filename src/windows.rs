@@ -253,6 +253,11 @@ pub(crate) fn load_averages() -> Option<Result<LoadAverages, String>> {
     None
 }
 
+/// How many seconds Windows has been up, or why it won't say.
+pub(crate) fn uptime() -> Result<u64, String> {
+    System::uptime().map_err(|error| error.to_string())
+}
+
 /// The services Windows has installed. Drivers are left out.
 pub(crate) fn services() -> Option<Vec<String>> {
     let services = LOCAL_MACHINE

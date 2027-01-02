@@ -247,3 +247,14 @@ fn the_load_is_what_the_kernel_says() {
     let kernels: f64 = kernels.split_whitespace().nth(2).unwrap().parse().unwrap();
     assert!((load.fifteen - kernels).abs() < 0.5, "{kernels}");
 }
+
+#[test]
+fn the_host_has_been_up_as_long_as_its_first_process() {
+    // Which `ps` works out too, on a machine and in a container alike. The
+    // two are asked moments apart.
+    let first_process: i64 = output_of("ps", &["-o", "etimes=", "-p", "1"])
+        .parse()
+        .unwrap();
+    let up = i64::try_from(facts().system_uptime.unwrap().seconds).unwrap();
+    assert!((up - first_process).abs() < 60, "{up} and {first_process}");
+}

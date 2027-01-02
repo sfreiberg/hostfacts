@@ -31,6 +31,11 @@ pub(crate) fn load_averages() -> Option<Result<LoadAverages, String>> {
     }))
 }
 
+/// How many seconds the host has been up, or why the kernel won't say.
+pub(crate) fn uptime() -> Result<u64, String> {
+    System::uptime().map_err(|error| error.to_string())
+}
+
 /// The kernel's release, as `uname -r` prints it.
 pub(crate) fn kernel_release() -> Option<String> {
     named(|name| &name.release)
