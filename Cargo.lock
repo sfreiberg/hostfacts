@@ -328,7 +328,7 @@ checksum = "5a9dfcf92104a9752d8dbac1879032a51873d7cebcf7e4cb2bdd0513e069440f"
 
 [[package]]
 name = "hostfacts"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "dns-lookup",
  "libc",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "hostfacts-cli"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "clap",
  "hostfacts",
