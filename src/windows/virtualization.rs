@@ -3,7 +3,7 @@
 
 use crate::Dmi;
 use crate::Virtualization::{self, *};
-use crate::guest_rules::{of_amazons, of_maker, of_processor, whose_kvm};
+use crate::guest_rules::{if_any, of_amazons, of_maker, of_processor, on_machine};
 use crate::hypervisors::{self as inside, Hypervisors, XenContext};
 use crate::virtualization::Machine;
 
@@ -34,25 +34,15 @@ pub(crate) fn virtualization(dmi: &Dmi) -> Machine {
 /// What a machine of this kind runs inside, or nothing if it's a physical
 /// one or of a kind there's nothing more to say of.
 fn hypervisors(kind: Virtualization, manufacturer: &str, model: &str) -> Option<Hypervisors> {
-    let on = |named| kind == named;
-    let hypervisors = Hypervisors {
-        hyperv: on(HyperV).then_some(inside::HyperV {}),
-        // KVM is behind Google's machines and OpenStack's as well as its own.
-        kvm: matches!(kind, Kvm | Gce | OpenStack).then(|| whose_kvm(manufacturer, model)),
-        virtualbox: on(VirtualBox).then_some(inside::VirtualBox {}),
-        vmware: on(Vmware).then_some(inside::Vmware {}),
-        // A domain Xen makes up the hardware for is named so by its maker.
-        xen: on(Xen).then(|| inside::Xen {
-            context: if model.starts_with("HVM") {
-                XenContext::Hvm
-            } else {
-                XenContext::Pv
-            },
+    if_any(Hypervisors {
+        // Windows is only ever in a domain Xen makes up the hardware for.
+        // It doesn't say what the domain may do.
+        xen: (kind == Xen).then_some(inside::Xen {
+            context: XenContext::Hvm,
             privileged: None,
         }),
-        ..Hypervisors::default()
-    };
-    (!hypervisors.is_empty()).then_some(hypervisors)
+        ..on_machine(kind, manufacturer, model)
+    })
 }
 
 /// The kind of machine with this maker and model. `processor` is what the
@@ -151,22 +141,17 @@ mod tests {
     #[test]
     fn what_a_machine_runs_inside_follows_from_its_kind() {
         assert_eq!(hypervisors(Physical, "Dell Inc.", "PowerEdge R650"), None);
-        // A kind there's nothing more to say of.
         assert_eq!(hypervisors(Qemu, "QEMU", "Standard PC"), None);
-
         let hyperv = hypervisors(HyperV, "Microsoft Corporation", "Virtual Machine");
-        assert_eq!(hyperv.unwrap().hyperv, Some(inside::HyperV {}));
-        let kvm = |kind, manufacturer: &str, model: &str| {
-            hypervisors(kind, manufacturer, model).unwrap().kvm.unwrap()
-        };
-        assert_eq!(kvm(Kvm, "QEMU", "Standard PC"), inside::Kvm::default());
-        assert!(kvm(Gce, "Google", "Google Compute Engine").google);
-        assert!(kvm(OpenStack, "OpenStack Foundation", "OpenStack Nova").openstack);
-        assert!(kvm(Kvm, "Amazon EC2", "t3.micro").amazon);
-        let xen = |model: &str| hypervisors(Xen, "Xen", model).unwrap().xen.unwrap();
-        assert_eq!(xen("HVM domU").context, XenContext::Hvm);
-        assert_eq!(xen("PV domU").context, XenContext::Pv);
-        assert_eq!(xen("HVM domU").privileged, None);
+        assert!(hyperv.unwrap().hyperv.is_some());
+        let nutanix = hypervisors(Ahv, "Nutanix", "AHV");
+        assert!(nutanix.unwrap().kvm.is_some());
+        // Whatever Xen's domain is named, Windows is in one of one kind.
+        for model in ["HVM domU", "Standard PC"] {
+            let xen = hypervisors(Xen, "Xen", model).unwrap().xen.unwrap();
+            assert_eq!(xen.context, XenContext::Hvm);
+            assert_eq!(xen.privileged, None);
+        }
     }
 
     #[test]

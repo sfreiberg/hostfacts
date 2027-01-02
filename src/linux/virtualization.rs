@@ -14,7 +14,7 @@
 use crate::Dmi;
 use crate::Virtualization::{self, *};
 use crate::guest_rules::{of_amazons, of_maker, of_processor};
-use crate::linux::hypervisors::hypervisors;
+use crate::linux::hypervisors::inside;
 use crate::linux::signs::{Device, Hardware, Signs, ThisHost};
 use crate::virtualization::Machine;
 
@@ -56,7 +56,7 @@ const CONTAINERS: [(&str, Virtualization); 7] = [
     ("systemd-nspawn", SystemdNspawn),
 ];
 /// The kind of virtual machine that has a device, if only one does.
-fn by_device(device: Device) -> Option<Virtualization> {
+pub(super) fn by_device(device: Device) -> Option<Virtualization> {
     match (device.vendor, device.device) {
         (0x80ee, _) => Some(VirtualBox),
         (0x5853, _) => Some(XenHvm),
@@ -74,24 +74,28 @@ fn by_device(device: Device) -> Option<Virtualization> {
 /// what they called it are read here and not taken from `dmi`, which on a
 /// board with no such record has another name for it.
 pub(crate) fn virtualization(_dmi: &Dmi) -> Machine {
-    let signs = Signs::read();
-    let container = signs.container();
-    // A container is on a machine of some kind, which is told as well.
-    let machine = signs.machine(&ThisHost);
-    Machine {
-        kind: container.unwrap_or(machine),
-        inside: hypervisors(&signs, container, machine, &ThisHost),
-    }
+    Signs::read().told(&ThisHost)
 }
 
 impl Signs {
+    /// What the signs come to: the kind the host is given, which is its
+    /// container's if it's in one and otherwise its machine's, and what it
+    /// runs inside. A container is on a machine of some kind, so that's
+    /// worked out either way.
+    pub(super) fn told(&self, hardware: &impl Hardware) -> Machine {
+        let container = self.container();
+        let machine = self.machine(hardware);
+        Machine {
+            kind: container.unwrap_or(machine),
+            inside: inside(self, container, machine, hardware),
+        }
+    }
+
     /// The kind of machine it is, whatever container it may be in on it: the
     /// first there's a sign of, looked for in facter's order, and then what
     /// facter leaves to `virt-what`.
     pub(super) fn machine(&self, hardware: &impl Hardware) -> Virtualization {
         self.by_firmware()
-            .or_else(|| self.openvz())
-            .or_else(|| self.vserver())
             .or_else(|| self.xen())
             .or_else(|| self.by_product())
             .or_else(|| self.by_processor(hardware))
@@ -102,7 +106,9 @@ impl Signs {
     }
 
     /// A container is known by the control groups of its first process, by
-    /// the file Docker or Podman leaves, or by what the first process is told.
+    /// the file Docker or Podman leaves, by what the first process is told,
+    /// or by the number its kernel gives it. The host that numbered
+    /// containers are on is told here too, and is on a machine like them.
     pub(super) fn container(&self) -> Option<Virtualization> {
         if self.docker_file || self.docker_id().is_some() {
             return Some(Docker);
@@ -123,8 +129,10 @@ impl Signs {
         // Windows's own Linux is told so only where systemd runs in it, and
         // is always on a kernel Microsoft names for it.
         let release = self.kernel_release.as_deref().unwrap_or_default();
-        let microsofts = release.contains("Microsoft") || release.contains("microsoft");
-        microsofts.then_some(Wsl)
+        if release.contains("Microsoft") || release.contains("microsoft") {
+            return Some(Wsl);
+        }
+        self.openvz().or_else(|| self.vserver())
     }
 
     /// The kind the processor says, if it's of a kind that says, which
@@ -149,15 +157,15 @@ impl Signs {
 
     /// OpenVZ numbers its containers, and the host they're on is number 0.
     fn openvz(&self) -> Option<Virtualization> {
-        match self.openvz_number()? {
-            0 => Some(OpenVzHost),
+        match self.openvz_id()? {
+            "0" => Some(OpenVzHost),
             _ => Some(OpenVzContainer),
         }
     }
 
     /// Linux-VServer does the same, under either of two names.
     fn vserver(&self) -> Option<Virtualization> {
-        match self.status_of(&["s_context:", "VxID:"])? {
+        match self.vserver_id()? {
             "0" => Some(VserverHost),
             _ => Some(Vserver),
         }
@@ -167,7 +175,7 @@ impl Signs {
     /// any with the device they're run through for it, which a guest can
     /// have too.
     fn xen(&self) -> Option<Virtualization> {
-        if self.controls_xen() {
+        if self.controls_xen() == Some(true) {
             Some(XenHost)
         } else {
             (self.in_xen || self.xen_disk).then_some(XenGuest)
@@ -233,18 +241,9 @@ mod tests {
         }
     }
 
-    impl Signs {
-        /// The kind the host is given: its container's, if it's in one, and
-        /// otherwise its machine's.
-        fn kind(&self, hardware: &impl Hardware) -> Virtualization {
-            let container = self.container();
-            container.unwrap_or_else(|| self.machine(hardware))
-        }
-    }
-
     /// The kind of a host with these signs and hardware that says nothing.
     fn kind(signs: &Signs) -> Virtualization {
-        signs.kind(&Made::default())
+        signs.told(&Made::default()).kind
     }
 
     /// Hardware whose processor says this of what provides it.
@@ -286,8 +285,8 @@ mod tests {
             ..product("PowerEdge R650")
         };
         let hardware = devices(&[device(0x8086, 0x1237), device(0x10de, 0x1c82)]);
-        assert_eq!(ordinary.kind(&hardware), Physical);
-        assert_eq!(ordinary.kind(&processor(Physical)), Physical);
+        assert_eq!(ordinary.told(&hardware).kind, Physical);
+        assert_eq!(ordinary.told(&processor(Physical)).kind, Physical);
     }
 
     #[test]
@@ -337,8 +336,8 @@ mod tests {
         };
         let wsl = on("5.15.167.4-microsoft-standard-WSL2");
         // Whatever its processor says, which is Hyper-V.
-        assert_eq!(wsl.kind(&Unasked), Wsl);
-        assert_eq!(on("4.4.0-19041-Microsoft").kind(&Unasked), Wsl);
+        assert_eq!(wsl.told(&processor(HyperV)).kind, Wsl);
+        assert_eq!(kind(&on("4.4.0-19041-Microsoft")), Wsl);
         // Microsoft's cloud has kernels of its own that aren't this.
         assert_eq!(kind(&on("6.8.0-1017-azure")), Physical);
     }
@@ -350,7 +349,10 @@ mod tests {
             bios_vendor: Some("Google".to_string()),
             ..product("Google Compute Engine")
         };
-        assert_eq!(contained.kind(&Unasked), Docker);
+        let told = contained.told(&Unasked);
+        assert_eq!(told.kind, Docker);
+        // And its machine is told as well.
+        assert!(told.inside.unwrap().kvm.unwrap().google);
     }
 
     #[test]
@@ -360,9 +362,12 @@ mod tests {
             ..product(name)
         };
         let google = made_by("Google", "Google Compute Engine");
-        assert_eq!(google.kind(&Unasked), Gce);
-        assert_eq!(made_by("Amazon EC2", "t3.micro").kind(&Unasked), Kvm);
-        assert_eq!(product("VMware Virtual Platform").kind(&Unasked), Vmware);
+        assert_eq!(google.told(&Unasked).kind, Gce);
+        assert_eq!(made_by("Amazon EC2", "t3.micro").told(&Unasked).kind, Kvm);
+        assert_eq!(
+            product("VMware Virtual Platform").told(&Unasked).kind,
+            Vmware
+        );
         assert_eq!(kind(&product("VirtualBox")), VirtualBox);
         assert_eq!(kind(&product("Virtual Machine")), HyperV);
         assert_eq!(kind(&product("KVM Virtual Machine")), Kvm);
@@ -372,7 +377,7 @@ mod tests {
         assert_eq!(kind(&product("BHYVE")), Bhyve);
         assert_eq!(kind(&product("Parallels ARM Virtual Machine")), Parallels);
         let apples = product("Apple Virtualization Generic Platform");
-        assert_eq!(apples.kind(&Unasked), Generic);
+        assert_eq!(apples.told(&Unasked).kind, Generic);
 
         // Its first process is told it's in a zone, which isn't what it's
         // known by.
@@ -387,7 +392,7 @@ mod tests {
     #[test]
     fn the_name_counts_for_more_than_what_the_processor_says() {
         // VirtualBox gives its guests KVM's name on their processors.
-        assert_eq!(product("VirtualBox").kind(&processor(Kvm)), VirtualBox);
+        assert_eq!(product("VirtualBox").told(&processor(Kvm)).kind, VirtualBox);
     }
 
     #[test]
@@ -396,21 +401,24 @@ mod tests {
             bios_vendor: Some("Amazon EC2".to_string()),
             ..product(size)
         };
-        assert_eq!(metal("c5.metal").kind(&processor(Physical)), Physical);
-        assert_eq!(metal("m7i.metal-24xl").kind(&processor(Physical)), Physical);
+        assert_eq!(metal("c5.metal").told(&processor(Physical)).kind, Physical);
+        assert_eq!(
+            metal("m7i.metal-24xl").told(&processor(Physical)).kind,
+            Physical
+        );
         assert_eq!(kind(&metal("r8g.metal-24xl")), Physical);
     }
 
     #[test]
     fn one_whose_name_says_nothing_is_what_its_processor_says() {
         let named = product("Standard PC (Q35 + ICH9, 2009)");
-        assert_eq!(named.kind(&processor(Kvm)), Kvm);
-        assert_eq!(named.kind(&processor(Qemu)), Qemu);
-        assert_eq!(named.kind(&processor(HyperV)), HyperV);
+        assert_eq!(named.told(&processor(Kvm)).kind, Kvm);
+        assert_eq!(named.told(&processor(Qemu)).kind, Qemu);
+        assert_eq!(named.told(&processor(HyperV)).kind, HyperV);
         // One that isn't known by name is still a hypervisor.
-        assert_eq!(named.kind(&processor(Generic)), Generic);
+        assert_eq!(named.told(&processor(Generic)).kind, Generic);
         // Xen shows itself this way to a domain it makes up the hardware for.
-        assert_eq!(named.kind(&processor(Xen)), XenHvm);
+        assert_eq!(named.told(&processor(Xen)).kind, XenHvm);
 
         // A processor that nothing provides is a physical machine's, whatever
         // devices it has: a device of KVM's can be a real one.
@@ -418,20 +426,20 @@ mod tests {
             processor: Some(Physical),
             devices: vec![device(0x1af4, 0x1041)],
         };
-        assert_eq!(named.kind(&real), Physical);
+        assert_eq!(named.told(&real).kind, Physical);
         let qemus = Signs {
             maker: Some("QEMU".to_string()),
             ..Signs::default()
         };
-        assert_eq!(qemus.kind(&processor(Kvm)), Kvm);
+        assert_eq!(qemus.told(&processor(Kvm)).kind, Kvm);
         // Hyper-V's name from a machine QEMU made isn't believed.
-        assert_eq!(qemus.kind(&processor(HyperV)), Qemu);
+        assert_eq!(qemus.told(&processor(HyperV)).kind, Qemu);
     }
 
     #[test]
     fn where_the_processor_cannot_say_the_devices_are_gone_by() {
         let named = product("vServer");
-        let with = |found: &[Device]| named.kind(&devices(found));
+        let with = |found: &[Device]| named.told(&devices(found)).kind;
         let bridge = device(0x8086, 0x29c0);
         assert_eq!(with(&[bridge, device(0x1af4, 0x1041)]), Kvm);
         assert_eq!(with(&[bridge, device(0x1af4, 0x1000)]), Kvm);
@@ -453,8 +461,8 @@ mod tests {
             maker: Some("QEMU".to_string()),
             ..Signs::default()
         };
-        assert_eq!(qemus.kind(&devices(&[bridge])), Qemu);
-        assert_eq!(qemus.kind(&devices(&[device(0x1af4, 0x1041)])), Kvm);
+        assert_eq!(qemus.told(&devices(&[bridge])).kind, Qemu);
+        assert_eq!(qemus.told(&devices(&[device(0x1af4, 0x1041)])).kind, Kvm);
     }
 
     #[test]
@@ -468,6 +476,25 @@ mod tests {
         assert_eq!(kind(&described("vmware")), Vmware);
         // A hypervisor that isn't known here is one all the same.
         assert_eq!(kind(&described("something,new")), Generic);
+    }
+
+    #[test]
+    fn a_numbered_container_is_on_a_machine_that_is_told_too() {
+        let numbered = |status: &str| Signs {
+            openvz: true,
+            status: status.to_string(),
+            ..product("Standard PC (Q35 + ICH9, 2009)")
+        };
+        let container = numbered("envID:\t101\n").told(&processor(Kvm));
+        assert_eq!(container.kind, OpenVzContainer);
+        assert!(container.inside.unwrap().kvm.is_some());
+        // The host they're on is a machine of its own, and may be a guest.
+        let host = numbered("envID:\t0\n").told(&processor(Kvm));
+        assert_eq!(host.kind, OpenVzHost);
+        assert!(host.inside.unwrap().kvm.is_some());
+        // A number that isn't one is still a container's.
+        let named = numbered("envID:\t0a1b2c3d-4e5f\n").told(&processor(Physical));
+        assert_eq!(named.kind, OpenVzContainer);
     }
 
     #[test]
@@ -516,7 +543,7 @@ mod tests {
     #[test]
     fn this_host_is_of_some_kind() {
         // Whatever it comes to, reading every sign of it goes through.
-        let kind = Signs::read().kind(&ThisHost);
+        let kind = Signs::read().told(&ThisHost).kind;
         assert!(!kind.as_str().is_empty());
     }
 }

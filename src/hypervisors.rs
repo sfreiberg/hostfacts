@@ -69,8 +69,10 @@ pub struct Lxc {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct OpenVz {
-    /// The container's number, which is 0 on the host they run on.
-    pub id: u64,
+    /// The container's number, which is 0 on the host they run on. Left
+    /// out if the kernel gives it as something other than a number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     /// Whether this is that host.
     pub host: bool,
 }
@@ -136,7 +138,7 @@ mod tests {
                 ..Kvm::default()
             }),
             openvz: Some(OpenVz {
-                id: 101,
+                id: Some(101),
                 host: false,
             }),
             xen: Some(Xen {

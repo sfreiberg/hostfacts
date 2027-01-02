@@ -2,7 +2,7 @@
 //! Windows are given the same names and go by the same rules.
 
 use crate::Virtualization::{self, *};
-use crate::hypervisors;
+use crate::hypervisors::{self, Hypervisors};
 
 /// The kind of machine one of Amazon's is, by the size it's named for. Its
 /// newer ones run on KVM. One that's a whole machine to itself, such as a
@@ -22,12 +22,30 @@ pub(crate) fn of_processor(says: Option<Virtualization>, maker: &str) -> Option<
     }
 }
 
+/// What a machine of a kind is on, for the kinds Linux and Windows tell the
+/// same way. KVM is behind Google's machines, OpenStack's, Nutanix's, oVirt's
+/// and Red Hat's as well as its own.
+pub(crate) fn on_machine(kind: Virtualization, maker: &str, product: &str) -> Hypervisors {
+    let on_kvm = matches!(kind, Kvm | Gce | OpenStack | Ahv | Ovirt | Rhev);
+    Hypervisors {
+        hyperv: (kind == HyperV).then_some(hypervisors::HyperV {}),
+        kvm: on_kvm.then(|| whose_kvm(maker, product)),
+        virtualbox: (kind == VirtualBox).then_some(hypervisors::VirtualBox {}),
+        vmware: (kind == Vmware).then_some(hypervisors::Vmware {}),
+        ..Hypervisors::default()
+    }
+}
+
+/// These, unless the host is in none of them.
+pub(crate) fn if_any(hypervisors: Hypervisors) -> Option<Hypervisors> {
+    (!hypervisors.is_empty()).then_some(hypervisors)
+}
+
 /// Whose KVM a machine is on, going by who made it and what they call it.
-/// KVM is behind Google's machines and OpenStack's as well as its own.
-pub(crate) fn whose_kvm(maker: &str, product: &str) -> hypervisors::Kvm {
+fn whose_kvm(maker: &str, product: &str) -> hypervisors::Kvm {
     hypervisors::Kvm {
         google: maker == "Google",
-        openstack: maker.starts_with("OpenStack") || product.starts_with("OpenStack"),
+        openstack: maker.contains("OpenStack") || product.contains("OpenStack"),
         amazon: maker.starts_with("Amazon"),
     }
 }
@@ -67,8 +85,31 @@ mod tests {
         assert!(whose_kvm("Google", "Google Compute Engine").google);
         assert!(whose_kvm("Amazon EC2", "t3.micro").amazon);
         assert!(whose_kvm("OpenStack Foundation", "OpenStack Nova").openstack);
-        // Whichever of the two names it.
+        // Whichever of the two names it, and wherever in the name.
         assert!(whose_kvm("Red Hat", "OpenStack Compute").openstack);
+        assert!(whose_kvm("Red Hat", "Red Hat OpenStack Platform").openstack);
+    }
+
+    #[test]
+    fn a_machine_is_on_what_its_kind_says() {
+        assert!(on_machine(Physical, "Dell Inc.", "PowerEdge R650").is_empty());
+        // Kinds there's nothing more to say of.
+        assert!(on_machine(Qemu, "QEMU", "Standard PC").is_empty());
+        assert!(on_machine(Generic, "", "").is_empty());
+        assert_eq!(if_any(on_machine(Physical, "", "")), None);
+
+        let hyperv = on_machine(HyperV, "Microsoft Corporation", "Virtual Machine");
+        assert_eq!(hyperv.hyperv, Some(hypervisors::HyperV {}));
+        assert!(hyperv.kvm.is_none());
+        assert!(on_machine(VirtualBox, "", "").virtualbox.is_some());
+        assert!(on_machine(Vmware, "", "").vmware.is_some());
+        // Everything KVM is behind.
+        for kind in [Kvm, Gce, OpenStack, Ahv, Ovirt, Rhev] {
+            assert!(on_machine(kind, "", "").kvm.is_some(), "{kind}");
+        }
+        let googles = on_machine(Gce, "Google", "Google Compute Engine");
+        assert!(googles.kvm.unwrap().google);
+        assert!(if_any(on_machine(Kvm, "QEMU", "Standard PC")).is_some());
     }
 
     #[test]

@@ -224,13 +224,16 @@ fn what_the_host_runs_inside_agrees_with_its_kind() {
 
     let facts = facts();
     let inside = facts.hypervisors.unwrap_or_default();
-    let kind = facts.virtualization;
-    assert_eq!(inside.hyperv.is_some(), kind == HyperV);
-    assert_eq!(inside.vmware.is_some(), kind == Vmware);
-    assert_eq!(inside.virtualbox.is_some(), kind == VirtualBox);
-    assert_eq!(inside.docker.is_some(), kind == Docker);
-    // A physical machine in no container is inside nothing.
-    if kind == Physical {
-        assert!(inside.is_empty());
+    // A host in a container is given the container's kind, and is inside
+    // its machine's hypervisor as well, so these only go one way.
+    match facts.virtualization {
+        HyperV => assert!(inside.hyperv.is_some()),
+        Vmware => assert!(inside.vmware.is_some()),
+        VirtualBox => assert!(inside.virtualbox.is_some()),
+        Docker => assert!(inside.docker.is_some()),
+        // A physical machine in no container is inside nothing.
+        Physical => assert!(inside.is_empty()),
+        _ => {}
     }
+    assert_eq!(inside.docker.is_some(), facts.virtualization == Docker);
 }

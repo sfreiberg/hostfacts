@@ -110,7 +110,9 @@ impl Signs {
     /// kept under.
     pub(super) fn docker_id(&self) -> Option<&str> {
         let mut groups = self.cgroups.lines().filter_map(group);
-        groups.find_map(|group| after(group, "docker/"))
+        // Only as far as the next part of the path, which is a group the
+        // container made for itself.
+        groups.find_map(|group| after(group, "docker/")?.split('/').next())
     }
 
     /// What LXC calls the container, which its control groups are kept
@@ -128,22 +130,29 @@ impl Signs {
         self.maker.as_deref().unwrap_or_default()
     }
 
-    /// The number OpenVZ gives this container, or this host.
-    pub(super) fn openvz_number(&self) -> Option<u64> {
+    /// What OpenVZ knows this container by, which is 0 for the host they're
+    /// on. Only its own kernel says.
+    pub(super) fn openvz_id(&self) -> Option<&str> {
         if !self.openvz {
             return None;
         }
-        self.status_of(&["envID:"])?.parse().ok()
+        self.status_of(&["envID:"])
     }
 
-    /// Whether Xen lets this domain control the others.
-    pub(super) fn controls_xen(&self) -> bool {
-        let rights = self.xen_rights.as_deref().unwrap_or_default();
-        rights.contains("control_d")
+    /// What Linux-VServer knows this container by, under either of the
+    /// names it has gone by, which is 0 for the host they're on.
+    pub(super) fn vserver_id(&self) -> Option<&str> {
+        self.status_of(&["s_context:", "VxID:"])
+    }
+
+    /// Whether Xen lets this domain control the others, where it says.
+    pub(super) fn controls_xen(&self) -> Option<bool> {
+        let rights = self.xen_rights.as_deref()?;
+        Some(rights.contains("control_d"))
     }
 
     /// What the kernel says of this process under one of these names.
-    pub(super) fn status_of(&self, names: &[&str]) -> Option<&str> {
+    fn status_of(&self, names: &[&str]) -> Option<&str> {
         self.status.lines().find_map(|line| {
             let (name, value) = line.split_once(char::is_whitespace)?;
             names.contains(&name).then(|| value.trim())

@@ -1,16 +1,14 @@
 //! What a Linux host runs inside, from the same signs its kind is told by.
 
 use crate::Virtualization::{self, *};
-use crate::guest_rules::whose_kvm;
-use crate::hypervisors::{self as inside, Hypervisors, OpenVz, XenContext};
+use crate::guest_rules::{if_any, on_machine};
+use crate::hypervisors::{self, Hypervisors, XenContext};
 use crate::linux::signs::{Hardware, Signs};
-
-/// Who makes the devices Xen gives a domain it makes up the hardware for.
-const XEN_VENDOR: u16 = 0x5853;
+use crate::linux::virtualization::by_device;
 
 /// Each thing the host runs inside, or nothing if it's in none. `container`
 /// and `machine` are the kinds its signs come to.
-pub(super) fn hypervisors(
+pub(super) fn inside(
     signs: &Signs,
     container: Option<Virtualization>,
     machine: Virtualization,
@@ -18,50 +16,43 @@ pub(super) fn hypervisors(
 ) -> Option<Hypervisors> {
     let text = |part: Option<&str>| part.map(str::to_string);
     let in_container = |kind| container == Some(kind);
-    let on = |kind| machine == kind;
-    let hypervisors = Hypervisors {
-        docker: in_container(Docker).then(|| inside::Docker {
+    let product = signs.product.as_deref().unwrap_or_default();
+    if_any(Hypervisors {
+        docker: in_container(Docker).then(|| hypervisors::Docker {
             id: text(signs.docker_id()),
         }),
-        lxc: in_container(Lxc).then(|| inside::Lxc {
+        lxc: in_container(Lxc).then(|| hypervisors::Lxc {
             name: text(signs.lxc_name()),
         }),
-        systemd_nspawn: in_container(SystemdNspawn).then(|| inside::SystemdNspawn {
+        systemd_nspawn: in_container(SystemdNspawn).then(|| hypervisors::SystemdNspawn {
             id: signs.machine_id.clone(),
         }),
-        hyperv: on(HyperV).then_some(inside::HyperV {}),
-        kvm: kvm(signs, machine),
-        openvz: signs.openvz_number().map(|id| OpenVz { id, host: id == 0 }),
-        virtualbox: on(VirtualBox).then_some(inside::VirtualBox {}),
-        vmware: on(Vmware).then_some(inside::Vmware {}),
+        openvz: signs.openvz_id().map(|id| hypervisors::OpenVz {
+            id: id.parse().ok(),
+            host: id == "0",
+        }),
         xen: matches!(machine, XenHost | XenGuest | XenHvm).then(|| xen(signs, machine, hardware)),
-    };
-    (!hypervisors.is_empty()).then_some(hypervisors)
-}
-
-/// A machine is on KVM if that's its kind, or if it's Google's, or if it's
-/// named for OpenStack.
-fn kvm(signs: &Signs, machine: Virtualization) -> Option<inside::Kvm> {
-    let product = signs.product.as_deref().unwrap_or_default();
-    let is_kvm = matches!(machine, Kvm | Gce) || product.contains("OpenStack");
-    is_kvm.then(|| whose_kvm(signs.maker(), product))
+        ..on_machine(machine, signs.maker(), product)
+    })
 }
 
 /// A domain Xen makes up the hardware for is told so by its processor, is
 /// named so by its maker, or has a device of Xen's. Any other is one whose
 /// kernel knows it's Xen's.
-fn xen(signs: &Signs, machine: Virtualization, hardware: &impl Hardware) -> inside::Xen {
+fn xen(signs: &Signs, machine: Virtualization, hardware: &impl Hardware) -> hypervisors::Xen {
     let product = signs.product.as_deref().unwrap_or_default();
     let made_up = machine == XenHvm
         || product.contains("HVM domU")
-        || hardware.devices().any(|device| device.vendor == XEN_VENDOR);
-    inside::Xen {
+        || hardware
+            .devices()
+            .any(|device| by_device(device) == Some(XenHvm));
+    hypervisors::Xen {
         context: if made_up {
             XenContext::Hvm
         } else {
             XenContext::Pv
         },
-        privileged: Some(signs.controls_xen()),
+        privileged: signs.controls_xen(),
     }
 }
 
@@ -85,12 +76,12 @@ mod tests {
     }
 
     /// What a host with these signs and no devices runs inside.
-    fn inside(
+    fn within(
         signs: &Signs,
         container: Option<Virtualization>,
         machine: Virtualization,
     ) -> Hypervisors {
-        hypervisors(signs, container, machine, &Made(Vec::new())).unwrap_or_default()
+        inside(signs, container, machine, &Made(Vec::new())).unwrap_or_default()
     }
 
     fn made(maker: &str, product: &str) -> Signs {
@@ -105,90 +96,69 @@ mod tests {
     fn a_physical_host_in_no_container_runs_inside_nothing() {
         let host = made("Dell Inc.", "PowerEdge R650");
         let nothing = Made(Vec::new());
-        assert_eq!(hypervisors(&host, None, Physical, &nothing), None);
+        assert_eq!(inside(&host, None, Physical, &nothing), None);
         // Nor does one of a kind there's nothing more to say of.
-        assert_eq!(hypervisors(&host, None, Generic, &nothing), None);
-        assert_eq!(hypervisors(&host, Some(Podman), Physical, &nothing), None);
+        assert_eq!(inside(&host, None, Generic, &nothing), None);
+        assert_eq!(inside(&host, Some(Podman), Physical, &nothing), None);
     }
 
     #[test]
     fn a_container_is_given_with_what_it_is_known_by() {
-        let docker = Signs {
-            cgroups: "12:devices:/docker/0a1b2c\n".to_string(),
+        let grouped = |cgroups: &str| Signs {
+            cgroups: cgroups.to_string(),
             ..Signs::default()
         };
-        let known = inside(&docker, Some(Docker), Physical).docker.unwrap();
-        assert_eq!(known.id.as_deref(), Some("0a1b2c"));
+        let docker = |cgroups: &str| {
+            let known = within(&grouped(cgroups), Some(Docker), Physical);
+            known.docker.unwrap().id
+        };
+        assert_eq!(
+            docker("12:devices:/docker/0a1b2c\n").as_deref(),
+            Some("0a1b2c")
+        );
+        // Not the groups the container has made under its own.
+        let with_systemd = docker("1:name=systemd:/docker/0a1b2c/init.scope\n");
+        assert_eq!(with_systemd.as_deref(), Some("0a1b2c"));
         // One that's only told by the file Docker leaves has no more to give.
-        let unnamed = inside(&Signs::default(), Some(Docker), Physical);
-        assert_eq!(unnamed.docker, Some(inside::Docker { id: None }));
+        assert_eq!(docker("0::/\n"), None);
 
-        let lxc = Signs {
-            cgroups: "12:devices:/lxc/web-1/init.scope\n".to_string(),
-            ..Signs::default()
-        };
-        let known = inside(&lxc, Some(Lxc), Physical).lxc.unwrap();
+        let lxc = grouped("12:devices:/lxc/web-1/init.scope\n");
+        let known = within(&lxc, Some(Lxc), Physical).lxc.unwrap();
         assert_eq!(known.name.as_deref(), Some("web-1"));
 
         let nspawn = Signs {
             machine_id: Some("0123456789abcdef".to_string()),
             ..Signs::default()
         };
-        let known = inside(&nspawn, Some(SystemdNspawn), Physical);
+        let known = within(&nspawn, Some(SystemdNspawn), Physical);
         let id = known.systemd_nspawn.unwrap().id;
         assert_eq!(id.as_deref(), Some("0123456789abcdef"));
         // A machine ID alone doesn't make a container, as every host has one.
-        assert!(inside(&nspawn, None, Physical).is_empty());
+        assert!(within(&nspawn, None, Physical).is_empty());
     }
 
     #[test]
     fn a_container_on_a_virtual_machine_runs_inside_both() {
         let signs = made("QEMU", "Standard PC (Q35 + ICH9, 2009)");
-        let both = inside(&signs, Some(Docker), Kvm);
+        let both = within(&signs, Some(Docker), Kvm);
         assert!(both.docker.is_some());
-        assert_eq!(both.kvm, Some(inside::Kvm::default()));
+        assert_eq!(both.kvm, Some(hypervisors::Kvm::default()));
     }
 
     #[test]
-    fn kvm_says_whose_it_is() {
-        let whose =
-            |maker: &str, product: &str, machine| inside(&made(maker, product), None, machine).kvm;
-        let google = inside::Kvm {
-            google: true,
-            ..inside::Kvm::default()
-        };
-        assert_eq!(whose("Google", "Google Compute Engine", Gce), Some(google));
-        let amazon = inside::Kvm {
-            amazon: true,
-            ..inside::Kvm::default()
-        };
-        assert_eq!(whose("Amazon EC2", "t3.micro", Kvm), Some(amazon));
-        let openstack = inside::Kvm {
-            openstack: true,
-            ..inside::Kvm::default()
-        };
-        assert_eq!(
-            whose("OpenStack Foundation", "OpenStack Nova", Kvm),
-            Some(openstack)
+    fn a_machine_is_on_kvm_only_if_its_kind_says_so() {
+        let on_kvm =
+            |maker: &str, product: &str, machine| within(&made(maker, product), None, machine).kvm;
+        assert!(on_kvm("Amazon EC2", "t3.micro", Kvm).unwrap().amazon);
+        assert!(
+            on_kvm("OpenStack Foundation", "OpenStack Nova", Kvm)
+                .unwrap()
+                .openstack
         );
-        assert_eq!(
-            whose("QEMU", "Standard PC", Kvm),
-            Some(inside::Kvm::default())
-        );
-        // One of Amazon's that's a whole machine to itself isn't KVM's.
-        assert_eq!(whose("Amazon EC2", "c5.metal", Physical), None);
-        assert_eq!(whose("QEMU", "QEMU Virtual Machine", Qemu), None);
-    }
-
-    #[test]
-    fn a_machine_of_another_kind_is_given_by_its_name() {
-        let host = made("", "");
-        assert_eq!(inside(&host, None, HyperV).hyperv, Some(inside::HyperV {}));
-        assert_eq!(
-            inside(&host, None, VirtualBox).virtualbox,
-            Some(inside::VirtualBox {})
-        );
-        assert_eq!(inside(&host, None, Vmware).vmware, Some(inside::Vmware {}));
+        // One of OpenStack's that KVM isn't behind, whatever it's named.
+        assert_eq!(on_kvm("OpenStack Foundation", "OpenStack Nova", Qemu), None);
+        // One of Amazon's that's a whole machine to itself.
+        assert_eq!(on_kvm("Amazon EC2", "c5.metal", Physical), None);
     }
 
     #[test]
@@ -198,16 +168,14 @@ mod tests {
             status: status.to_string(),
             ..Signs::default()
         };
-        let container = inside(&numbered("envID:\t101\n"), None, OpenVzContainer);
-        assert_eq!(
-            container.openvz,
-            Some(OpenVz {
-                id: 101,
-                host: false
-            })
-        );
-        let host = inside(&numbered("envID:\t0\n"), None, OpenVzHost);
-        assert_eq!(host.openvz, Some(OpenVz { id: 0, host: true }));
+        let openvz = |status: &str| within(&numbered(status), None, Physical).openvz.unwrap();
+        let container = openvz("envID:\t101\n");
+        assert_eq!((container.id, container.host), (Some(101), false));
+        let host = openvz("envID:\t0\n");
+        assert_eq!((host.id, host.host), (Some(0), true));
+        // One the kernel knows by something other than a number.
+        let named = openvz("envID:\t0a1b2c3d-4e5f\n");
+        assert_eq!((named.id, named.host), (None, false));
     }
 
     #[test]
@@ -217,25 +185,33 @@ mod tests {
             xen_rights: Some(rights.to_string()),
             ..Signs::default()
         };
-        let first = inside(&rights("control_d\n"), None, XenHost).xen.unwrap();
+        let first = within(&rights("control_d\n"), None, XenHost).xen.unwrap();
         assert_eq!(first.context, XenContext::Pv);
         assert_eq!(first.privileged, Some(true));
 
-        let guest = inside(&rights(""), None, XenGuest).xen.unwrap();
+        let guest = within(&rights(""), None, XenGuest).xen.unwrap();
         assert_eq!(guest.context, XenContext::Pv);
         assert_eq!(guest.privileged, Some(false));
 
+        // Where Xen doesn't say what the domain may do, neither does this.
+        let unsaid = Signs {
+            in_xen: true,
+            ..Signs::default()
+        };
+        let unknown = within(&unsaid, None, XenGuest).xen.unwrap();
+        assert_eq!(unknown.privileged, None);
+
         // Made-up hardware is told by its processor, is named so, or has a
         // device of Xen's.
-        let told = inside(&Signs::default(), None, XenHvm).xen.unwrap();
+        let told = within(&Signs::default(), None, XenHvm).xen.unwrap();
         assert_eq!(told.context, XenContext::Hvm);
-        let named = inside(&made("Xen", "HVM domU"), None, XenGuest);
+        let named = within(&made("Xen", "HVM domU"), None, XenGuest);
         assert_eq!(named.xen.unwrap().context, XenContext::Hvm);
         let device = Device {
-            vendor: XEN_VENDOR,
+            vendor: 0x5853,
             device: 0x0001,
         };
-        let with_device = hypervisors(&rights(""), None, XenGuest, &Made(vec![device]));
+        let with_device = inside(&rights(""), None, XenGuest, &Made(vec![device]));
         assert_eq!(with_device.unwrap().xen.unwrap().context, XenContext::Hvm);
     }
 }
