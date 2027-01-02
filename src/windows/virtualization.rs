@@ -3,7 +3,9 @@
 
 use crate::Dmi;
 use crate::Virtualization::{self, *};
-use crate::guest_rules::{of_amazons, of_maker, of_processor};
+use crate::guest_rules::{if_any, of_amazons, of_maker, of_processor, on_machine};
+use crate::hypervisors::{self as inside, Hypervisors, XenContext};
+use crate::virtualization::Machine;
 
 /// What the models of virtual machines start with, and the kind each is.
 const MODELS: [(&str, Virtualization); 8] = [
@@ -19,10 +21,28 @@ const MODELS: [(&str, Virtualization); 8] = [
 
 /// The kind of machine this is. A virtual one's maker and model are its
 /// hypervisor's, which is how facter tells too.
-pub(crate) fn virtualization(dmi: &Dmi) -> Virtualization {
+pub(crate) fn virtualization(dmi: &Dmi) -> Machine {
     let manufacturer = dmi.manufacturer.as_deref().unwrap_or_default();
     let model = dmi.product.name.as_deref().unwrap_or_default();
-    kind(manufacturer, model, crate::processor::hypervisor)
+    let kind = kind(manufacturer, model, crate::processor::hypervisor);
+    Machine {
+        kind,
+        inside: hypervisors(kind, manufacturer, model),
+    }
+}
+
+/// What a machine of this kind runs inside, or nothing if it's a physical
+/// one or of a kind there's nothing more to say of.
+fn hypervisors(kind: Virtualization, manufacturer: &str, model: &str) -> Option<Hypervisors> {
+    if_any(Hypervisors {
+        // Windows is only ever in a domain Xen makes up the hardware for.
+        // It doesn't say what the domain may do.
+        xen: (kind == Xen).then_some(inside::Xen {
+            context: XenContext::Hvm,
+            privileged: None,
+        }),
+        ..on_machine(kind, manufacturer, model)
+    })
 }
 
 /// The kind of machine with this maker and model. `processor` is what the
@@ -116,6 +136,22 @@ mod tests {
         // As on a guest that runs Hyper-V itself, which is all that shows.
         assert_eq!(kind("QEMU", "Standard PC (Q35 + ICH9, 2009)", silent), Qemu);
         assert_eq!(kind("Dell Inc.", "PowerEdge R650", silent), Physical);
+    }
+
+    #[test]
+    fn what_a_machine_runs_inside_follows_from_its_kind() {
+        assert_eq!(hypervisors(Physical, "Dell Inc.", "PowerEdge R650"), None);
+        assert_eq!(hypervisors(Qemu, "QEMU", "Standard PC"), None);
+        let hyperv = hypervisors(HyperV, "Microsoft Corporation", "Virtual Machine");
+        assert!(hyperv.unwrap().hyperv.is_some());
+        let nutanix = hypervisors(Ahv, "Nutanix", "AHV");
+        assert!(nutanix.unwrap().kvm.is_some());
+        // Whatever Xen's domain is named, Windows is in one of one kind.
+        for model in ["HVM domU", "Standard PC"] {
+            let xen = hypervisors(Xen, "Xen", model).unwrap().xen.unwrap();
+            assert_eq!(xen.context, XenContext::Hvm);
+            assert_eq!(xen.privileged, None);
+        }
     }
 
     #[test]

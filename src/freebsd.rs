@@ -14,6 +14,7 @@ use crate::route_socket::Layout;
 use crate::sysctl::text;
 use crate::sysctl_number::number;
 use crate::unix::Topology;
+use crate::virtualization::Machine;
 use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
@@ -71,9 +72,12 @@ pub(crate) fn processors(system: &System) -> Processors {
 
 /// The kind of machine this is, which the kernel says: whether it's in a
 /// jail, and what it's a guest of.
-pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
+pub(crate) fn virtualization(_dmi: &Dmi) -> Machine {
     let jailed = number(c"security.jail.jailed").is_some_and(|jailed| jailed != 0);
-    kind(jailed, text(c"kern.vm_guest").as_deref())
+    Machine {
+        kind: kind(jailed, text(c"kern.vm_guest").as_deref()),
+        inside: None,
+    }
 }
 
 /// The kind of machine the kernel describes. One it has a name for that

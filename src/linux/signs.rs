@@ -49,6 +49,9 @@ pub(super) struct Signs {
     /// What the firmware's description of the hardware says it's a guest
     /// of, on the machines that are described that way.
     pub(super) described_guest_of: Option<String>,
+    /// What systemd knows this system by, which a container of its own has
+    /// one of too.
+    pub(super) machine_id: Option<String>,
 }
 
 /// What the hardware itself says, which is asked when nothing quicker tells.
@@ -99,11 +102,57 @@ impl Signs {
             // One that's only a link was made by hand, for a guest of another kind.
             xen_disk: fs::symlink_metadata("/dev/xvda1").is_ok_and(|disk| !disk.is_symlink()),
             described_guest_of: described.as_deref().and_then(first_text),
+            machine_id: said(read("/etc/machine-id")),
         }
     }
 
+    /// What Docker knows the container by, which its control groups are
+    /// kept under.
+    pub(super) fn docker_id(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        // Only as far as the next part of the path, which is a group the
+        // container made for itself.
+        groups.find_map(|group| after(group, "docker/")?.split('/').next())
+    }
+
+    /// What LXC calls the container, which its control groups are kept
+    /// under.
+    pub(super) fn lxc_name(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        groups.find_map(|group| {
+            let name = group.strip_prefix("/lxc/")?.split('/').next()?;
+            (!name.is_empty()).then_some(name)
+        })
+    }
+
+    /// Who made the machine, or nothing if that isn't said.
+    pub(super) fn maker(&self) -> &str {
+        self.maker.as_deref().unwrap_or_default()
+    }
+
+    /// What OpenVZ knows this container by, which is 0 for the host they're
+    /// on. Only its own kernel says.
+    pub(super) fn openvz_id(&self) -> Option<&str> {
+        if !self.openvz {
+            return None;
+        }
+        self.status_of(&["envID:"])
+    }
+
+    /// What Linux-VServer knows this container by, under either of the
+    /// names it has gone by, which is 0 for the host they're on.
+    pub(super) fn vserver_id(&self) -> Option<&str> {
+        self.status_of(&["s_context:", "VxID:"])
+    }
+
+    /// Whether Xen lets this domain control the others, where it says.
+    pub(super) fn controls_xen(&self) -> Option<bool> {
+        let rights = self.xen_rights.as_deref()?;
+        Some(rights.contains("control_d"))
+    }
+
     /// What the kernel says of this process under one of these names.
-    pub(super) fn status_of(&self, names: &[&str]) -> Option<&str> {
+    fn status_of(&self, names: &[&str]) -> Option<&str> {
         self.status.lines().find_map(|line| {
             let (name, value) = line.split_once(char::is_whitespace)?;
             names.contains(&name).then(|| value.trim())
@@ -119,14 +168,14 @@ fn first_text(texts: &[u8]) -> Option<String> {
 
 /// The path of a control group, which comes after its number and what it
 /// controls, as in `12:devices:/docker/0a1b2c`.
-pub(super) fn group(line: &str) -> Option<&str> {
+fn group(line: &str) -> Option<&str> {
     line.splitn(3, ':').nth(2)
 }
 
-/// Whether a path goes on past something that's in it.
-pub(super) fn within(path: &str, part: &str) -> bool {
-    path.split_once(part)
-        .is_some_and(|(_, rest)| !rest.is_empty())
+/// What a path goes on to say past something that's in it, if anything.
+fn after<'a>(path: &'a str, part: &str) -> Option<&'a str> {
+    let (_, rest) = path.split_once(part)?;
+    (!rest.is_empty()).then_some(rest)
 }
 
 /// What a process's environment has under a name. Each variable ends in a NUL.

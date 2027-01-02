@@ -13,6 +13,7 @@ use crate::os::Os;
 use crate::route_socket::Layout;
 use crate::sysctl;
 use crate::unix::{Topology, unsigned};
+use crate::virtualization::Machine;
 use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
@@ -85,8 +86,11 @@ pub(crate) fn processors(system: &System) -> Processors {
 
 /// The kind of machine this is. The kernel says what it's a guest of on the
 /// processors it can tell with, and elsewhere it's taken for a physical one.
-pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
-    kind(sysctl::text(c"machdep.hypervisor").as_deref())
+pub(crate) fn virtualization(_dmi: &Dmi) -> Machine {
+    Machine {
+        kind: kind(sysctl::text(c"machdep.hypervisor").as_deref()),
+        inside: None,
+    }
 }
 
 /// What the kernel calls a hypervisor, named as facter names it. facter
