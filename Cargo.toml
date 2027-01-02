@@ -19,13 +19,13 @@ default-members = [".", "cli"]
 # differ. The library's entry under `workspace.dependencies` has to say the
 # same, or the command can't be built with it, and `cargo build` then notes
 # the new version in Cargo.lock, which is committed with them.
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sfreiberg/hostfacts"
 
 [workspace.dependencies]
-hostfacts = { path = ".", version = "0.1.0" }
+hostfacts = { path = ".", version = "0.1.0-alpha.1" }
 
 [dependencies]
 # Asks the resolver for the host's fully qualified name, as `hostname -f` does.
