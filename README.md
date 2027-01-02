@@ -212,13 +212,15 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   the kernel's `vbox`, and a kind the kernel names that isn't known here is
   `generic`, where facter passes the name on. NetBSD's kinds are given
   facter's names from other systems, as facter doesn't run there.
+- `load_averages` is on every system but Windows, which keeps none. facter
+  has it on Linux, a Mac and FreeBSD.
 - `system_uptime` is asked of the kernel. facter runs `cat`, `sysctl` or
   `uptime` for it. On Linux it's how long ago the first process started,
   which in a container is how long the container has been up. facter gives
   that for Docker's containers alone, by running `ps`, and the machine's
   uptime for every other kind.
 - A few facts are different every time they're gathered: `system_uptime`,
-  and how full each of the `mountpoints` is. They're gathered with the rest,
+  `load_averages`, and how full each of the `mountpoints` is. They're gathered with the rest,
   as in facter. Whoever keeps facts to see what has changed decides what to
   make of those.
 - Memory is given in bytes only.

@@ -224,3 +224,8 @@ fn what_the_host_runs_inside_agrees_with_its_kind() {
         assert!(inside.is_empty());
     }
 }
+
+#[test]
+fn windows_keeps_no_load_averages() {
+    assert_eq!(facts().load_averages, None);
+}

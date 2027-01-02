@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProce
 
 use crate::mountpoints::Mounts;
 use crate::os::{self, Os, Release, Windows};
-use crate::{Processors, said};
+use crate::{LoadAverages, Processors, said};
 
 pub(crate) use interfaces::{dhcp_servers, privacy_addresses, route_interface};
 pub(crate) use virtualization::virtualization;
@@ -246,6 +246,11 @@ pub(crate) fn mounts() -> Mounts {
         mountpoints: None,
         filesystems: None,
     }
+}
+
+/// Windows keeps no such averages, which is nothing gone wrong.
+pub(crate) fn load_averages() -> Option<Result<LoadAverages, String>> {
+    None
 }
 
 /// How many seconds Windows has been up, or why it won't say.

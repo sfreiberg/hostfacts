@@ -239,6 +239,16 @@ fn what_the_host_runs_inside_agrees_with_its_kind() {
 }
 
 #[test]
+fn the_load_is_what_the_kernel_says() {
+    // The longest of the three changes too slowly to differ in the moment
+    // between reading one and the other.
+    let load = facts().load_averages.unwrap();
+    let kernels = std::fs::read_to_string("/proc/loadavg").unwrap();
+    let kernels: f64 = kernels.split_whitespace().nth(2).unwrap().parse().unwrap();
+    assert!((load.fifteen - kernels).abs() < 0.5, "{kernels}");
+}
+
+#[test]
 fn the_host_has_been_up_as_long_as_its_first_process() {
     // Which `ps` works out too, on a machine and in a container alike. The
     // two are asked moments apart.

@@ -4,11 +4,13 @@
 //!
 //! Most say what the host is and stay the same from one day to the next. A few
 //! say what it's doing and are different every time they're gathered, such as
-//! how long it's been up and how full its filesystems are. They're gathered
+//! how long it's been up, how much it's had to do and how full its filesystems
+//! are. They're gathered
 //! with the rest, as in facter, and whoever keeps facts to see what has
 //! changed decides what to make of those.
 
 pub mod hypervisors;
+mod load;
 mod mountpoints;
 mod networking;
 mod os;
@@ -88,6 +90,7 @@ use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
 pub use hypervisors::Hypervisors;
+pub use load::LoadAverages;
 pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
@@ -104,6 +107,9 @@ pub enum Error {
     Interfaces(String),
     /// What's mounted couldn't be listed, so there are no `mountpoints`.
     Mountpoints(String),
+    /// The kernel wouldn't say how much it's had to do, so there are no
+    /// `load_averages`.
+    LoadAverages(String),
     /// The kernel wouldn't say how long it's been up, so there's no
     /// `system_uptime`.
     Uptime(String),
@@ -115,6 +121,7 @@ impl fmt::Display for Error {
             Self::System(why) => write!(formatter, "gathering facts: {why}"),
             Self::Interfaces(why) => write!(formatter, "listing the interfaces: {why}"),
             Self::Mountpoints(why) => write!(formatter, "listing what's mounted: {why}"),
+            Self::LoadAverages(why) => write!(formatter, "asking for the load averages: {why}"),
             Self::Uptime(why) => write!(formatter, "asking how long it's been up: {why}"),
         }
     }
@@ -168,6 +175,11 @@ pub struct Facts {
     /// facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hypervisors: Option<Hypervisors>,
+    /// How much the host has had to do of late, which changes by the moment.
+    /// Left out on Windows, which keeps no such averages, and if the kernel
+    /// won't say, which `errors` then says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_averages: Option<LoadAverages>,
     /// Every filesystem that's mounted, by the path it's mounted at. Left out
     /// if they couldn't be listed, which `errors` then says, and on Windows,
     /// whose volumes aren't read yet.
@@ -315,6 +327,14 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         }
         None => None,
     };
+    let load_averages = match platform::load_averages() {
+        Some(Ok(load)) => Some(load),
+        Some(Err(why)) => {
+            errors.push(Error::LoadAverages(why));
+            None
+        }
+        None => None,
+    };
     let system_uptime = match platform::uptime() {
         Ok(seconds) => Some(SystemUptime::from_seconds(seconds)),
         Err(why) => {
@@ -350,6 +370,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         is_virtual: machine.kind.is_virtual(),
         virtualization: machine.kind,
         hypervisors: machine.inside,
+        load_averages,
         mountpoints,
         filesystems: mounts.filesystems,
         system_uptime,
@@ -444,9 +465,10 @@ mod tests {
         // Whoever keeps a history of these would fill it with false changes. The
         // resolver is left out, as it can answer one time and be too slow the next.
         // Nor is what's mounted, as how full it is changes by the moment, nor
-        // how long the host has been up.
+        // how much the host has had to do or how long it's been up.
         let named = || {
             let mut facts = gather_named(Some("web-1"), Some("web-1.example.com")).unwrap();
+            facts.load_averages = None;
             facts.mountpoints = None;
             facts.system_uptime = None;
             facts

@@ -18,7 +18,7 @@ use sysinfo::System;
 use crate::Processors;
 use crate::os::Os;
 
-pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
+pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, load_averages, services};
 pub(crate) use dhcp::dhcp_servers;
 pub(crate) use mounts::mounts;
 pub(crate) use privacy::privacy_addresses;

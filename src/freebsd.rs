@@ -18,7 +18,7 @@ use crate::virtualization::Machine;
 use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
-pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services, uptime};
+pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, load_averages, services, uptime};
 
 pub(crate) const KERNEL: &str = "FreeBSD";
 
