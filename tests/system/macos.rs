@@ -87,3 +87,15 @@ fn a_mac_is_virtual_when_its_kernel_says_so() {
     assert_eq!(facts.is_virtual, guest, "{}", facts.virtualization);
     assert_eq!(facts.virtualization.as_str() == "physical", !guest);
 }
+
+#[test]
+fn a_mac_has_been_up_since_the_kernel_says_it_started() {
+    // Such as `{ sec = 1798761600, usec = 0 } Fri Jan  1 00:00:00 2027`.
+    let started = output_of("sysctl", &["-n", "kern.boottime"]);
+    let started = started.split("sec = ").nth(1).unwrap();
+    let started: i64 = started.split(',').next().unwrap().parse().unwrap();
+    let now: i64 = output_of("date", &["+%s"]).parse().unwrap();
+    let up = i64::try_from(facts().system_uptime.unwrap().seconds).unwrap();
+    // The two are asked moments apart.
+    assert!((now - started - up).abs() < 60, "{up} since {started}");
+}
