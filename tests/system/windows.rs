@@ -203,3 +203,19 @@ fn the_kind_of_machine_is_told_by_the_model_windows_gives() {
         assert!(facts.is_virtual);
     }
 }
+
+#[test]
+fn what_the_host_runs_inside_agrees_with_its_kind() {
+    use hostfacts::Virtualization::{Gce, HyperV, Kvm, OpenStack, Physical, VirtualBox, Vmware};
+
+    let facts = facts();
+    let inside = facts.hypervisors.unwrap_or_default();
+    let kind = facts.virtualization;
+    assert_eq!(inside.hyperv.is_some(), kind == HyperV);
+    assert_eq!(inside.vmware.is_some(), kind == Vmware);
+    assert_eq!(inside.virtualbox.is_some(), kind == VirtualBox);
+    assert_eq!(inside.kvm.is_some(), [Kvm, Gce, OpenStack].contains(&kind));
+    if kind == Physical {
+        assert!(inside.is_empty());
+    }
+}

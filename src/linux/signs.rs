@@ -49,6 +49,9 @@ pub(super) struct Signs {
     /// What the firmware's description of the hardware says it's a guest
     /// of, on the machines that are described that way.
     pub(super) described_guest_of: Option<String>,
+    /// What systemd knows this system by, which a container of its own has
+    /// one of too.
+    pub(super) machine_id: Option<String>,
 }
 
 /// What the hardware itself says, which is asked when nothing quicker tells.
@@ -99,6 +102,7 @@ impl Signs {
             // One that's only a link was made by hand, for a guest of another kind.
             xen_disk: fs::symlink_metadata("/dev/xvda1").is_ok_and(|disk| !disk.is_symlink()),
             described_guest_of: described.as_deref().and_then(first_text),
+            machine_id: said(read("/etc/machine-id")),
         }
     }
 
@@ -123,10 +127,10 @@ pub(super) fn group(line: &str) -> Option<&str> {
     line.splitn(3, ':').nth(2)
 }
 
-/// Whether a path goes on past something that's in it.
-pub(super) fn within(path: &str, part: &str) -> bool {
-    path.split_once(part)
-        .is_some_and(|(_, rest)| !rest.is_empty())
+/// What a path goes on to say past something that's in it, if anything.
+pub(super) fn after<'a>(path: &'a str, part: &str) -> Option<&'a str> {
+    let (_, rest) = path.split_once(part)?;
+    (!rest.is_empty()).then_some(rest)
 }
 
 /// What a process's environment has under a name. Each variable ends in a NUL.

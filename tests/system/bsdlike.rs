@@ -33,3 +33,9 @@ fn an_address_on_an_interfaces_own_link_is_as_ifconfig_writes_it() {
         }
     }
 }
+
+#[test]
+fn what_the_host_runs_inside_is_only_said_where_facter_says() {
+    // Which is Linux and Windows.
+    assert_eq!(facts().hypervisors, None);
+}

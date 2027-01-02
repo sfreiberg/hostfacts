@@ -217,3 +217,20 @@ fn the_kind_of_machine_is_the_one_systemd_detects() {
         assert_eq!(facts.virtualization.as_str(), *kind);
     }
 }
+
+#[test]
+fn what_the_host_runs_inside_agrees_with_its_kind() {
+    use hostfacts::Virtualization::{Docker, HyperV, Physical, VirtualBox, Vmware};
+
+    let facts = facts();
+    let inside = facts.hypervisors.unwrap_or_default();
+    let kind = facts.virtualization;
+    assert_eq!(inside.hyperv.is_some(), kind == HyperV);
+    assert_eq!(inside.vmware.is_some(), kind == Vmware);
+    assert_eq!(inside.virtualbox.is_some(), kind == VirtualBox);
+    assert_eq!(inside.docker.is_some(), kind == Docker);
+    // A physical machine in no container is inside nothing.
+    if kind == Physical {
+        assert!(inside.is_empty());
+    }
+}

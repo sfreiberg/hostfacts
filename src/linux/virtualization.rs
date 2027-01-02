@@ -14,7 +14,9 @@
 use crate::Dmi;
 use crate::Virtualization::{self, *};
 use crate::guest_rules::{of_amazons, of_maker, of_processor};
-use crate::linux::signs::{Device, Hardware, Signs, ThisHost, group, within};
+use crate::linux::hypervisors::hypervisors;
+use crate::linux::signs::{Device, Hardware, Signs, ThisHost, after, group};
+use crate::virtualization::Machine;
 
 /// What a virtual machine's name has in it, and the kind each is. The first
 /// that's found counts, so a `KVM Virtual Machine` is KVM's and a `QEMU
@@ -68,19 +70,26 @@ fn by_device(device: Device) -> Option<Virtualization> {
     }
 }
 
-/// The kind of machine this is. Who made it and what they called it are
-/// read here and not taken from `dmi`, which on a board with no such record
-/// has another name for it.
-pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
-    Signs::read().kind(&ThisHost)
+/// The kind of machine this is, and what it runs inside. Who made it and
+/// what they called it are read here and not taken from `dmi`, which on a
+/// board with no such record has another name for it.
+pub(crate) fn virtualization(_dmi: &Dmi) -> Machine {
+    let signs = Signs::read();
+    let container = signs.container();
+    // A container is on a machine of some kind, which is told as well.
+    let machine = signs.machine(&ThisHost);
+    Machine {
+        kind: container.unwrap_or(machine),
+        inside: hypervisors(&signs, container, machine, &ThisHost),
+    }
 }
 
 impl Signs {
-    /// The first kind there's a sign of, looked for in facter's order, and
-    /// then what facter leaves to `virt-what`.
-    fn kind(&self, hardware: &impl Hardware) -> Virtualization {
-        self.container()
-            .or_else(|| self.by_firmware())
+    /// The kind of machine it is, whatever container it may be in on it: the
+    /// first there's a sign of, looked for in facter's order, and then what
+    /// facter leaves to `virt-what`.
+    pub(super) fn machine(&self, hardware: &impl Hardware) -> Virtualization {
+        self.by_firmware()
             .or_else(|| self.openvz())
             .or_else(|| self.vserver())
             .or_else(|| self.xen())
@@ -94,16 +103,11 @@ impl Signs {
 
     /// A container is known by the control groups of its first process, by
     /// the file Docker or Podman leaves, or by what the first process is told.
-    fn container(&self) -> Option<Virtualization> {
-        let groups = || self.cgroups.lines().filter_map(group);
-        if self.docker_file || groups().any(|group| within(group, "docker/")) {
+    pub(super) fn container(&self) -> Option<Virtualization> {
+        if self.docker_file || self.docker_id().is_some() {
             return Some(Docker);
         }
-        if groups().any(|group| {
-            group
-                .strip_prefix("/lxc/")
-                .is_some_and(|name| !name.is_empty())
-        }) {
+        if self.lxc_name().is_some() {
             return Some(Lxc);
         }
         // A zone of illumos is told it's in one, and is known further on by
@@ -123,8 +127,25 @@ impl Signs {
         microsofts.then_some(Wsl)
     }
 
+    /// What Docker knows the container by, which its control groups are
+    /// kept under.
+    pub(super) fn docker_id(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        groups.find_map(|group| after(group, "docker/"))
+    }
+
+    /// What LXC calls the container, which its control groups are kept
+    /// under.
+    pub(super) fn lxc_name(&self) -> Option<&str> {
+        let mut groups = self.cgroups.lines().filter_map(group);
+        groups.find_map(|group| {
+            let name = group.strip_prefix("/lxc/")?.split('/').next()?;
+            (!name.is_empty()).then_some(name)
+        })
+    }
+
     /// Who made the machine, or nothing if that isn't said.
-    fn maker(&self) -> &str {
+    pub(super) fn maker(&self) -> &str {
         self.maker.as_deref().unwrap_or_default()
     }
 
@@ -150,13 +171,18 @@ impl Signs {
 
     /// OpenVZ numbers its containers, and the host they're on is number 0.
     fn openvz(&self) -> Option<Virtualization> {
+        match self.openvz_number()? {
+            0 => Some(OpenVzHost),
+            _ => Some(OpenVzContainer),
+        }
+    }
+
+    /// The number OpenVZ gives this container, or this host.
+    pub(super) fn openvz_number(&self) -> Option<u64> {
         if !self.openvz {
             return None;
         }
-        match self.status_of(&["envID:"])? {
-            "0" => Some(OpenVzHost),
-            _ => Some(OpenVzContainer),
-        }
+        self.status_of(&["envID:"])?.parse().ok()
     }
 
     /// Linux-VServer does the same, under either of two names.
@@ -171,12 +197,17 @@ impl Signs {
     /// any with the device they're run through for it, which a guest can
     /// have too.
     fn xen(&self) -> Option<Virtualization> {
-        let controls = |rights: &String| rights.contains("control_d");
-        if self.xen_rights.as_ref().is_some_and(controls) {
+        if self.controls_xen() {
             Some(XenHost)
         } else {
             (self.in_xen || self.xen_disk).then_some(XenGuest)
         }
+    }
+
+    /// Whether Xen lets this domain control the others.
+    pub(super) fn controls_xen(&self) -> bool {
+        let rights = self.xen_rights.as_deref().unwrap_or_default();
+        rights.contains("control_d")
     }
 
     /// A virtual machine's maker is its hypervisor, which names it after
@@ -235,6 +266,15 @@ mod tests {
 
         fn devices(&self) -> Box<dyn Iterator<Item = Device> + '_> {
             panic!("the devices were read")
+        }
+    }
+
+    impl Signs {
+        /// The kind the host is given: its container's, if it's in one, and
+        /// otherwise its machine's.
+        fn kind(&self, hardware: &impl Hardware) -> Virtualization {
+            let container = self.container();
+            container.unwrap_or_else(|| self.machine(hardware))
         }
     }
 

@@ -4,6 +4,11 @@
 use crate::Dmi;
 use crate::Virtualization::{self, *};
 use crate::guest_rules::{of_amazons, of_maker, of_processor};
+use crate::hypervisors::{
+    HyperV as OnHyperV, Hypervisors, Kvm as OnKvm, VirtualBox as OnVirtualBox, Vmware as OnVmware,
+    Xen as OnXen, XenContext,
+};
+use crate::virtualization::Machine;
 
 /// What the models of virtual machines start with, and the kind each is.
 const MODELS: [(&str, Virtualization); 8] = [
@@ -19,10 +24,42 @@ const MODELS: [(&str, Virtualization); 8] = [
 
 /// The kind of machine this is. A virtual one's maker and model are its
 /// hypervisor's, which is how facter tells too.
-pub(crate) fn virtualization(dmi: &Dmi) -> Virtualization {
+pub(crate) fn virtualization(dmi: &Dmi) -> Machine {
     let manufacturer = dmi.manufacturer.as_deref().unwrap_or_default();
     let model = dmi.product.name.as_deref().unwrap_or_default();
-    kind(manufacturer, model, crate::processor::hypervisor)
+    let kind = kind(manufacturer, model, crate::processor::hypervisor);
+    Machine {
+        kind,
+        inside: hypervisors(kind, manufacturer, model),
+    }
+}
+
+/// What a machine of this kind runs inside, or nothing if it's a physical
+/// one or of a kind there's nothing more to say of.
+fn hypervisors(kind: Virtualization, manufacturer: &str, model: &str) -> Option<Hypervisors> {
+    let on = |named| kind == named;
+    let hypervisors = Hypervisors {
+        hyperv: on(HyperV).then_some(OnHyperV {}),
+        // KVM is behind Google's machines and OpenStack's as well as its own.
+        kvm: matches!(kind, Kvm | Gce | OpenStack).then(|| OnKvm {
+            google: manufacturer == "Google",
+            openstack: model.starts_with("OpenStack"),
+            amazon: manufacturer.starts_with("Amazon"),
+        }),
+        virtualbox: on(VirtualBox).then_some(OnVirtualBox {}),
+        vmware: on(Vmware).then_some(OnVmware {}),
+        // A domain Xen makes up the hardware for is named so by its maker.
+        xen: on(Xen).then(|| OnXen {
+            context: if model.starts_with("HVM") {
+                XenContext::Hvm
+            } else {
+                XenContext::Pv
+            },
+            privileged: None,
+        }),
+        ..Hypervisors::default()
+    };
+    (!hypervisors.is_empty()).then_some(hypervisors)
 }
 
 /// The kind of machine with this maker and model. `processor` is what the
@@ -116,6 +153,27 @@ mod tests {
         // As on a guest that runs Hyper-V itself, which is all that shows.
         assert_eq!(kind("QEMU", "Standard PC (Q35 + ICH9, 2009)", silent), Qemu);
         assert_eq!(kind("Dell Inc.", "PowerEdge R650", silent), Physical);
+    }
+
+    #[test]
+    fn what_a_machine_runs_inside_follows_from_its_kind() {
+        assert_eq!(hypervisors(Physical, "Dell Inc.", "PowerEdge R650"), None);
+        // A kind there's nothing more to say of.
+        assert_eq!(hypervisors(Qemu, "QEMU", "Standard PC"), None);
+
+        let hyperv = hypervisors(HyperV, "Microsoft Corporation", "Virtual Machine");
+        assert_eq!(hyperv.unwrap().hyperv, Some(OnHyperV {}));
+        let kvm = |kind, manufacturer: &str, model: &str| {
+            hypervisors(kind, manufacturer, model).unwrap().kvm.unwrap()
+        };
+        assert_eq!(kvm(Kvm, "QEMU", "Standard PC"), OnKvm::default());
+        assert!(kvm(Gce, "Google", "Google Compute Engine").google);
+        assert!(kvm(OpenStack, "OpenStack Foundation", "OpenStack Nova").openstack);
+        assert!(kvm(Kvm, "Amazon EC2", "t3.micro").amazon);
+        let xen = |model: &str| hypervisors(Xen, "Xen", model).unwrap().xen.unwrap();
+        assert_eq!(xen("HVM domU").context, XenContext::Hvm);
+        assert_eq!(xen("PV domU").context, XenContext::Pv);
+        assert_eq!(xen("HVM domU").privileged, None);
     }
 
     #[test]

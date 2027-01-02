@@ -5,6 +5,15 @@ use std::fmt;
 
 use serde::{Serialize, Serializer};
 
+use crate::Hypervisors;
+
+/// What a system tells of the machine it's on: its kind, and what it runs
+/// inside, on the systems that have a way to tell.
+pub(crate) struct Machine {
+    pub(crate) kind: Virtualization,
+    pub(crate) inside: Option<Hypervisors>,
+}
+
 /// What kind of machine a host is. Each is written as facter names it, which
 /// [`Virtualization::as_str`] gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
