@@ -99,6 +99,9 @@ pub enum Error {
     Interfaces(String),
     /// What's mounted couldn't be listed, so there are no `mountpoints`.
     Mountpoints(String),
+    /// The kernel wouldn't say how much it's had to do, so there are no
+    /// `load_averages`.
+    LoadAverages(String),
 }
 
 impl fmt::Display for Error {
@@ -107,6 +110,7 @@ impl fmt::Display for Error {
             Self::System(why) => write!(formatter, "gathering facts: {why}"),
             Self::Interfaces(why) => write!(formatter, "listing the interfaces: {why}"),
             Self::Mountpoints(why) => write!(formatter, "listing what's mounted: {why}"),
+            Self::LoadAverages(why) => write!(formatter, "asking for the load averages: {why}"),
         }
     }
 }
@@ -160,7 +164,8 @@ pub struct Facts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hypervisors: Option<Hypervisors>,
     /// How much the host has had to do of late, which changes by the moment.
-    /// Left out on Windows, which keeps no such averages.
+    /// Left out on Windows, which keeps no such averages, and if the kernel
+    /// won't say, which `errors` then says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_averages: Option<LoadAverages>,
     /// Every filesystem that's mounted, by the path it's mounted at. Left out
@@ -305,6 +310,14 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         }
         None => None,
     };
+    let load_averages = match platform::load_averages() {
+        Some(Ok(load)) => Some(load),
+        Some(Err(why)) => {
+            errors.push(Error::LoadAverages(why));
+            None
+        }
+        None => None,
+    };
     let dmi = dmi();
     let machine = platform::virtualization(&dmi);
     let kernelrelease = platform::kernel_release();
@@ -333,7 +346,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         is_virtual: machine.kind.is_virtual(),
         virtualization: machine.kind,
         hypervisors: machine.inside,
-        load_averages: platform::load_averages(),
+        load_averages,
         mountpoints,
         filesystems: mounts.filesystems,
         services: platform::services(),

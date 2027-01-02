@@ -248,8 +248,8 @@ pub(crate) fn mounts() -> Mounts {
     }
 }
 
-/// Windows keeps no such averages.
-pub(crate) fn load_averages() -> Option<LoadAverages> {
+/// Windows keeps no such averages, which is nothing gone wrong.
+pub(crate) fn load_averages() -> Option<Result<LoadAverages, String>> {
     None
 }
 
