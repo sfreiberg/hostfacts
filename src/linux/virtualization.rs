@@ -347,6 +347,7 @@ mod tests {
         let contained = Signs {
             docker_file: true,
             bios_vendor: Some("Google".to_string()),
+            maker: Some("Google".to_string()),
             ..product("Google Compute Engine")
         };
         let told = contained.told(&Unasked);
