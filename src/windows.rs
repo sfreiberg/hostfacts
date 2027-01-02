@@ -252,7 +252,8 @@ pub(crate) fn mounts() -> Mounts {
 }
 
 /// What Windows answers when the clocks have been put forward for the
-/// summer, which its Rust bindings have no name for.
+/// summer. Its Rust bindings name it in a part of them that isn't built
+/// here, and is large to build for one number.
 const DAYLIGHT_TIME: u32 = 2;
 
 /// What Windows calls the timezone the host keeps its clock in, as it is
@@ -273,13 +274,7 @@ pub(crate) fn timezone() -> Option<String> {
     } else {
         zone.StandardName
     };
-    said(Some(wide_text(&name)))
-}
-
-/// Text as Windows keeps it, up to the NUL that ends it.
-fn wide_text(units: &[u16]) -> String {
-    let end = units.iter().position(|unit| *unit == 0);
-    String::from_utf16_lossy(&units[..end.unwrap_or(units.len())])
+    said(Some(interfaces::text(&name)))
 }
 
 /// The services Windows has installed. Drivers are left out.
@@ -395,13 +390,9 @@ mod tests {
     }
 
     #[test]
-    fn text_as_windows_keeps_it_ends_at_the_nul() {
-        let kept: Vec<u16> = "Pacific Standard Time\0left over".encode_utf16().collect();
-        assert_eq!(wide_text(&kept), "Pacific Standard Time");
-        let full: Vec<u16> = "UTC".encode_utf16().collect();
-        assert_eq!(wide_text(&full), "UTC");
-        assert_eq!(wide_text(&[]), "");
-        assert!(!timezone().unwrap().is_empty());
+    fn windows_names_its_timezone() {
+        let zone = timezone().unwrap();
+        assert!(!zone.is_empty() && !zone.contains('\0'), "{zone:?}");
     }
 
     #[test]
