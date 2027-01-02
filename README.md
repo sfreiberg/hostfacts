@@ -169,6 +169,12 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   facter also tells VirtualBox by its firmware and older versions of
   Parallels by their network card, which aren't read, so those are `generic`
   too.
+- Windows's own Linux is `wsl`, which is systemd's name for it, as facter has
+  none.
+- The same machine can be a different kind on Linux and on Windows, as in
+  facter, whose rules for the two this follows: Nutanix's is `ahv` on Windows
+  and `kvm` on Linux, OpenStack's `openstack` and `kvm`, and Xen's `xen` and
+  `xenu` or `xenhvm`.
 - A container is also known by what systemd and Podman note of it under
   `/run`, so it's told for one whoever asks. facter reads only what the first
   process is told, which takes root. A container in a Kubernetes pod shows

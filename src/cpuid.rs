@@ -29,16 +29,18 @@ const MAKES_MACHINES: u32 = 1;
 const HYPERV: &str = "Microsoft Hv";
 
 /// What this host's processor is provided by: a hypervisor, or nothing, in
-/// which case it's a physical one.
+/// which case it's a physical one. It can't say of a system that runs
+/// Hyper-V itself, which is on Hyper-V whatever is beneath that.
 pub(crate) fn hypervisor() -> Option<Virtualization> {
     if __cpuid(FEATURES).ecx & PROVIDED == 0 {
         return Some(Physical);
     }
     let name = name_at(NAMED);
-    // Windows runs on Hyper-V on its own hardware whenever that's turned on,
-    // as the one system that may make other machines. That's no guest.
+    // Windows runs on Hyper-V whenever that's turned on, as the one system
+    // that may make other machines. That's so on a physical machine and on
+    // a guest of something else alike, and Hyper-V is all that shows.
     if name == HYPERV && __cpuid(HYPERV_RIGHTS).ebx & MAKES_MACHINES != 0 {
-        return Some(Physical);
+        return None;
     }
     let beside = (name == HYPERV).then(|| name_at(NAMED_BESIDE));
     Some(kind(&name, beside.as_deref()))
@@ -106,7 +108,8 @@ mod tests {
 
     #[test]
     fn this_hosts_processor_can_be_asked() {
-        // Whichever it is, a processor of this kind always says.
-        assert!(hypervisor().is_some());
+        // Whatever it says, asking goes through, and a name is text.
+        let _ = hypervisor();
+        assert!(name_at(NAMED).len() <= 12);
     }
 }

@@ -31,6 +31,8 @@ pub(super) struct Signs {
     pub(super) maker: Option<String>,
     /// What the machine's maker calls it.
     pub(super) product: Option<String>,
+    /// What `uname -r` prints.
+    pub(super) kernel_release: Option<String>,
     /// What `uname -v` prints.
     pub(super) kernel_version: Option<String>,
     /// Whether OpenVZ's kernel is running, and not CloudLinux's, which has
@@ -53,9 +55,9 @@ pub(super) struct Signs {
 pub(super) trait Hardware {
     /// What the processor says provides it, if it's of a kind that says.
     fn processor(&self) -> Option<Virtualization>;
-    /// The first kind that one of the PCI devices is told for, taking them
-    /// in the order of their places on the bus.
-    fn device_kind(&self, kind: fn(Device) -> Option<Virtualization>) -> Option<Virtualization>;
+    /// The PCI devices, in the order of their places on the bus, each read
+    /// as it's come to.
+    fn devices(&self) -> Box<dyn Iterator<Item = Device> + '_>;
 }
 
 /// This host's own.
@@ -66,14 +68,13 @@ impl Hardware for ThisHost {
         crate::processor::hypervisor()
     }
 
-    fn device_kind(&self, kind: fn(Device) -> Option<Virtualization>) -> Option<Virtualization> {
-        devices(Path::new("/sys/bus/pci/devices")).find_map(kind)
+    fn devices(&self) -> Box<dyn Iterator<Item = Device> + '_> {
+        Box::new(devices(Path::new("/sys/bus/pci/devices")))
     }
 }
 
 impl Signs {
-    /// Reads them. `maker` is who made the machine, which is read already.
-    pub(super) fn read(maker: Option<String>) -> Self {
+    pub(super) fn read() -> Self {
         let read = |path: &str| fs::read_to_string(path).ok();
         let exists = |path: &str| Path::new(path).exists();
         let told = fs::read("/proc/1/environ")
@@ -86,8 +87,9 @@ impl Signs {
             podman_file: exists("/run/.containerenv"),
             container: said(told).or_else(|| said(read("/run/systemd/container"))),
             bios_vendor: said(read("/sys/class/dmi/id/bios_vendor")),
-            maker,
+            maker: said(read("/sys/class/dmi/id/sys_vendor")),
             product: said(read("/sys/class/dmi/id/product_name")),
+            kernel_release: crate::unix::kernel_release(),
             kernel_version: crate::unix::named(|name| &name.version),
             openvz: fs::read_dir("/proc/vz").is_ok_and(|mut kept| kept.next().is_some())
                 && !Path::new("/proc/lve/list").is_file(),
@@ -198,15 +200,15 @@ mod tests {
         let flags = listed.lines().find(|line| line.starts_with("flags"));
         let flagged =
             flags.is_some_and(|flags| flags.split_whitespace().any(|flag| flag == "hypervisor"));
-        match ThisHost.processor() {
-            Some(kind) => assert_eq!(kind != Virtualization::Physical, flagged, "{kind}"),
-            None => assert!(!flagged),
+        // One that can't say either way has nothing to compare.
+        if let Some(kind) = ThisHost.processor() {
+            assert_eq!(kind != Virtualization::Physical, flagged, "{kind}");
         }
     }
 
     #[test]
     fn this_hosts_signs_can_be_read() {
-        let signs = Signs::read(None);
+        let signs = Signs::read();
         // Every process has a name, whatever else is said of it.
         assert!(signs.status.starts_with("Name:"), "{}", signs.status);
         assert!(signs.kernel_version.is_some());

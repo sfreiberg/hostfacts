@@ -3,7 +3,7 @@
 
 use crate::Dmi;
 use crate::Virtualization::{self, *};
-use crate::guest_rules::{of_amazons, of_maker};
+use crate::guest_rules::{of_amazons, of_maker, of_processor};
 
 /// What the models of virtual machines start with, and the kind each is.
 const MODELS: [(&str, Virtualization); 8] = [
@@ -49,7 +49,7 @@ fn kind(
     };
     named
         // A processor that nothing provides is a physical machine's.
-        .or_else(processor)
+        .or_else(|| of_processor(processor(), manufacturer))
         .or_else(|| of_maker(manufacturer))
         .unwrap_or(Physical)
 }
@@ -105,11 +105,16 @@ mod tests {
         assert_eq!(kind("DigitalOcean", "Droplet", || Some(Kvm)), Kvm);
         // A hypervisor that isn't known by name is one all the same.
         assert_eq!(kind("", "", || Some(Generic)), Generic);
+        // KVM gives Windows Hyper-V's name, and can be kept from giving its
+        // own.
+        assert_eq!(kind("QEMU", model, || Some(HyperV)), Qemu);
     }
 
     #[test]
     fn where_the_processor_cannot_say_a_machine_of_qemus_is_qemus() {
         assert_eq!(kind("QEMU", "QEMU Virtual Machine", silent), Qemu);
+        // As on a guest that runs Hyper-V itself, which is all that shows.
+        assert_eq!(kind("QEMU", "Standard PC (Q35 + ICH9, 2009)", silent), Qemu);
         assert_eq!(kind("Dell Inc.", "PowerEdge R650", silent), Physical);
     }
 

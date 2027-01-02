@@ -13,7 +13,7 @@
 
 use crate::Dmi;
 use crate::Virtualization::{self, *};
-use crate::guest_rules::{of_amazons, of_maker};
+use crate::guest_rules::{of_amazons, of_maker, of_processor};
 use crate::linux::signs::{Device, Hardware, Signs, ThisHost, group, within};
 
 /// What a virtual machine's name has in it, and the kind each is. The first
@@ -44,7 +44,8 @@ const DESCRIBED: [(&str, Virtualization); 3] = [
 ];
 
 /// What the first process is told it runs in, and the kind each is.
-const CONTAINERS: [(&str, Virtualization); 6] = [
+const CONTAINERS: [(&str, Virtualization); 7] = [
+    ("wsl", Wsl),
     ("docker", Docker),
     ("lxc", Lxc),
     ("lxc-virtwhat", LxcVirtWhat),
@@ -52,16 +53,6 @@ const CONTAINERS: [(&str, Virtualization); 6] = [
     ("crio", Crio),
     ("systemd-nspawn", SystemdNspawn),
 ];
-/// The kind a processor says, if it's of a kind that says, which settles it:
-/// one that nothing provides is a physical machine's. Xen only shows itself
-/// this way to a domain it makes up the hardware for.
-fn by_processor(hardware: &impl Hardware) -> Option<Virtualization> {
-    match hardware.processor()? {
-        Xen => Some(XenHvm),
-        kind => Some(kind),
-    }
-}
-
 /// The kind of virtual machine that has a device, if only one does.
 fn by_device(device: Device) -> Option<Virtualization> {
     match (device.vendor, device.device) {
@@ -77,11 +68,11 @@ fn by_device(device: Device) -> Option<Virtualization> {
     }
 }
 
-/// The kind of machine this is. What the maker called it is read here and
-/// not taken from `dmi`, which on a board with no such record has another
-/// name for it.
-pub(crate) fn virtualization(dmi: &Dmi) -> Virtualization {
-    Signs::read(dmi.manufacturer.clone()).kind(&ThisHost)
+/// The kind of machine this is. Who made it and what they called it are
+/// read here and not taken from `dmi`, which on a board with no such record
+/// has another name for it.
+pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
+    Signs::read().kind(&ThisHost)
 }
 
 impl Signs {
@@ -94,10 +85,10 @@ impl Signs {
             .or_else(|| self.vserver())
             .or_else(|| self.xen())
             .or_else(|| self.by_product())
-            .or_else(|| by_processor(hardware))
+            .or_else(|| self.by_processor(hardware))
             .or_else(|| self.by_description())
-            .or_else(|| hardware.device_kind(by_device))
-            .or_else(|| of_maker(self.maker.as_deref().unwrap_or_default()))
+            .or_else(|| hardware.devices().find_map(by_device))
+            .or_else(|| of_maker(self.maker()))
             .unwrap_or(Physical)
     }
 
@@ -115,12 +106,36 @@ impl Signs {
         }) {
             return Some(Lxc);
         }
-        if let Some(told) = self.container.as_deref() {
+        // A zone of illumos is told it's in one, and is known further on by
+        // its kernel.
+        if let Some(told) = self.container.as_deref().filter(|told| *told != "zone") {
             let known = CONTAINERS.iter().find(|(name, _)| *name == told);
             // One of a kind that isn't known here is a container all the same.
             return Some(known.map_or(Generic, |(_, kind)| *kind));
         }
-        self.podman_file.then_some(Podman)
+        if self.podman_file {
+            return Some(Podman);
+        }
+        // Windows's own Linux is told so only where systemd runs in it, and
+        // is always on a kernel Microsoft names for it.
+        let release = self.kernel_release.as_deref().unwrap_or_default();
+        let microsofts = release.contains("Microsoft") || release.contains("microsoft");
+        microsofts.then_some(Wsl)
+    }
+
+    /// Who made the machine, or nothing if that isn't said.
+    fn maker(&self) -> &str {
+        self.maker.as_deref().unwrap_or_default()
+    }
+
+    /// The kind the processor says, if it's of a kind that says, which
+    /// settles it: one that nothing provides is a physical machine's. Xen
+    /// only shows itself this way to a domain it makes up the hardware for.
+    fn by_processor(&self, hardware: &impl Hardware) -> Option<Virtualization> {
+        match of_processor(hardware.processor(), self.maker())? {
+            Xen => Some(XenHvm),
+            kind => Some(kind),
+        }
     }
 
     /// Google's machines say so in their firmware, and a zone of illumos that
@@ -205,11 +220,8 @@ mod tests {
             self.processor
         }
 
-        fn device_kind(
-            &self,
-            kind: fn(Device) -> Option<Virtualization>,
-        ) -> Option<Virtualization> {
-            self.devices.iter().copied().find_map(kind)
+        fn devices(&self) -> Box<dyn Iterator<Item = Device> + '_> {
+            Box::new(self.devices.iter().copied())
         }
     }
 
@@ -221,7 +233,7 @@ mod tests {
             panic!("the processor was asked")
         }
 
-        fn device_kind(&self, _: fn(Device) -> Option<Virtualization>) -> Option<Virtualization> {
+        fn devices(&self) -> Box<dyn Iterator<Item = Device> + '_> {
             panic!("the devices were read")
         }
     }
@@ -304,13 +316,27 @@ mod tests {
         assert_eq!(kind(&told("systemd-nspawn")), SystemdNspawn);
         // One of a kind that isn't known here is a container all the same.
         assert_eq!(kind(&told("oci")), Generic);
-        assert_eq!(kind(&told("wsl")), Generic);
+        assert_eq!(kind(&told("wsl")), Wsl);
 
         let podman_file = Signs {
             podman_file: true,
             ..Signs::default()
         };
         assert_eq!(kind(&podman_file), Podman);
+    }
+
+    #[test]
+    fn windowss_own_linux_is_known_with_systemd_or_without() {
+        let on = |release: &str| Signs {
+            kernel_release: Some(release.to_string()),
+            ..Signs::default()
+        };
+        let wsl = on("5.15.167.4-microsoft-standard-WSL2");
+        // Whatever its processor says, which is Hyper-V.
+        assert_eq!(wsl.kind(&Unasked), Wsl);
+        assert_eq!(on("4.4.0-19041-Microsoft").kind(&Unasked), Wsl);
+        // Microsoft's cloud has kernels of its own that aren't this.
+        assert_eq!(kind(&on("6.8.0-1017-azure")), Physical);
     }
 
     #[test]
@@ -344,7 +370,10 @@ mod tests {
         let apples = product("Apple Virtualization Generic Platform");
         assert_eq!(apples.kind(&Unasked), Generic);
 
+        // Its first process is told it's in a zone, which isn't what it's
+        // known by.
         let zone = Signs {
+            container: Some("zone".to_string()),
             kernel_version: Some("BrandZ virtual linux".to_string()),
             ..Signs::default()
         };
@@ -391,6 +420,8 @@ mod tests {
             ..Signs::default()
         };
         assert_eq!(qemus.kind(&processor(Kvm)), Kvm);
+        // Hyper-V's name from a machine QEMU made isn't believed.
+        assert_eq!(qemus.kind(&processor(HyperV)), Qemu);
     }
 
     #[test]
@@ -481,7 +512,7 @@ mod tests {
     #[test]
     fn this_host_is_of_some_kind() {
         // Whatever it comes to, reading every sign of it goes through.
-        let kind = Signs::read(None).kind(&ThisHost);
+        let kind = Signs::read().kind(&ThisHost);
         assert!(!kind.as_str().is_empty());
     }
 }

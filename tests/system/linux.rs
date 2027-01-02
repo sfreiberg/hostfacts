@@ -205,6 +205,7 @@ fn the_kind_of_machine_is_the_one_systemd_detects() {
     // Its names for the kinds that facter has one name for too.
     let named = [
         ("microsoft", "hyperv"),
+        ("wsl", "wsl"),
         ("vmware", "vmware"),
         ("oracle", "virtualbox"),
         ("docker", "docker"),

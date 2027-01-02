@@ -53,6 +53,8 @@ pub enum Virtualization {
     /// The host Linux-VServer's containers are on, which is a machine of its
     /// own.
     VserverHost,
+    /// Windows's own Linux, which facter has no name for. This is systemd's.
+    Wsl,
     /// A Xen domain, where nothing more is known of it.
     Xen,
     /// A Xen domain whose kernel knows it's Xen's.
@@ -97,6 +99,7 @@ impl Virtualization {
             Self::Vmware => "vmware",
             Self::Vserver => "vserver",
             Self::VserverHost => "vserver_host",
+            Self::Wsl => "wsl",
             Self::Xen => "xen",
             Self::XenGuest => "xenu",
             Self::XenHost => "xen0",
