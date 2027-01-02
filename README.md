@@ -1,5 +1,14 @@
 # hostfacts
 
+> **This is an experiment.** hostfacts is my attempt to find out what an old,
+> well-worn tool (Puppet's facter, in this case) looks like when it's rebuilt
+> from nothing, in Rust, with an AI doing much of the typing. It works on my
+> machines. It hasn't been run in anger anywhere else, fact names may still
+> change, and I wouldn't build anything important on it yet.
+>
+> If that sounds like something you'd want to work on too, open an issue or
+> find me on GitHub ([@sfreiberg](https://github.com/sfreiberg)).
+
 hostfacts reports facts about the machine it runs on: the operating system,
 processors, memory, hostname, network addresses, hardware, mounted
 filesystems and whether it's a virtual machine. It's a Rust
