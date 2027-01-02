@@ -177,6 +177,11 @@ pub struct Facts {
     /// the kinds a Mac has mounted. The others don't say, as in facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filesystems: Option<String>,
+    /// The name of the timezone the host keeps its clock in, as it is now:
+    /// a short one such as `PST` or `PDT`, or on Windows its own, such as
+    /// `Pacific Standard Time`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
     /// How long the host has been up, which is different every time it's
     /// asked. In a container on Linux it's how long the container has been
     /// up. Left out if the kernel won't say, which `errors` then says.
@@ -352,6 +357,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         hypervisors: machine.inside,
         mountpoints,
         filesystems: mounts.filesystems,
+        timezone: platform::timezone(),
         system_uptime,
         services: platform::services(),
         errors,

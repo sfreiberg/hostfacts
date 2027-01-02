@@ -57,7 +57,7 @@ fn known() -> Vec<Known> {
 }
 
 /// Text that ends at its first NUL, as Windows keeps names.
-fn text(wide: &[u16]) -> String {
+pub(super) fn text(wide: &[u16]) -> String {
     let end = wide
         .iter()
         .position(|unit| *unit == 0)

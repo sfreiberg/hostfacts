@@ -11,6 +11,9 @@ use windows_sys::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, RelationProcessorPackage,
 };
 use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+use windows_sys::Win32::System::Time::{
+    GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION,
+};
 
 use crate::mountpoints::Mounts;
 use crate::os::{self, Os, Release, Windows};
@@ -248,6 +251,32 @@ pub(crate) fn mounts() -> Mounts {
     }
 }
 
+/// What Windows answers when the clocks have been put forward for the
+/// summer. Its Rust bindings name it in a part of them that isn't built
+/// here, and is large to build for one number.
+const DAYLIGHT_TIME: u32 = 2;
+
+/// What Windows calls the timezone the host keeps its clock in, as it is
+/// now, such as `Pacific Standard Time` or `Pacific Daylight Time`. Windows
+/// has no shorter names for them.
+pub(crate) fn timezone() -> Option<String> {
+    let mut zone = std::mem::MaybeUninit::<TIME_ZONE_INFORMATION>::uninit();
+    // SAFETY: it's given somewhere of the size it fills in, and says if it
+    // couldn't.
+    let now = unsafe { GetTimeZoneInformation(zone.as_mut_ptr()) };
+    if now == TIME_ZONE_ID_INVALID {
+        return None;
+    }
+    // SAFETY: it said it filled it in.
+    let zone = unsafe { zone.assume_init() };
+    let name = if now == DAYLIGHT_TIME {
+        zone.DaylightName
+    } else {
+        zone.StandardName
+    };
+    said(Some(interfaces::text(&name)))
+}
+
 /// How many seconds Windows has been up, or why it won't say.
 pub(crate) fn uptime() -> Result<u64, String> {
     System::uptime().map_err(|error| error.to_string())
@@ -363,6 +392,12 @@ mod tests {
         );
         let server = "Windows Server 2025 Standard";
         assert_eq!(product_name(server, true, Some(26100)), server);
+    }
+
+    #[test]
+    fn windows_names_its_timezone() {
+        let zone = timezone().unwrap();
+        assert!(!zone.is_empty() && !zone.contains('\0'), "{zone:?}");
     }
 
     #[test]

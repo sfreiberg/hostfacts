@@ -58,3 +58,8 @@ fn every_mount_listed_is_at_a_path_and_no_fuller_than_full() {
         assert!(space.capacity.ends_with('%'), "{path}");
     }
 }
+
+#[test]
+fn the_timezone_is_the_one_date_prints() {
+    assert_eq!(facts().timezone.unwrap(), output_of("date", &["+%Z"]));
+}

@@ -21,7 +21,7 @@ use crate::unix::Topology;
 use crate::virtualization::Machine;
 use crate::{Dmi, Processors, Space};
 
-pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services, uptime};
+pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services, timezone, uptime};
 
 pub(crate) const KERNEL: &str = "Darwin";
 

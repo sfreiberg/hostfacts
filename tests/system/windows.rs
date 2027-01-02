@@ -224,3 +224,10 @@ fn what_the_host_runs_inside_agrees_with_its_kind() {
         assert!(inside.is_empty());
     }
 }
+
+#[test]
+fn the_timezone_is_one_of_the_names_windows_has_for_it() {
+    let zone = facts().timezone.unwrap().to_lowercase();
+    let names = "[TimeZoneInfo]::Local.StandardName; [TimeZoneInfo]::Local.DaylightName";
+    assert!(powershell(names).contains(&zone), "{zone}");
+}
