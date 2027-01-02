@@ -6,15 +6,20 @@
 //! are read from where `lspci` reads them, and `virt-what` isn't asked at all.
 //! A virtual machine that nothing names is still told for one by its
 //! processor, which facter leaves to `virt-what`.
+//!
+//! A processor that says what provides it has the last word. The devices are
+//! only gone by on one that doesn't say, as a device of KVM's is on other
+//! hypervisors' machines too.
 
 use crate::Dmi;
 use crate::Virtualization::{self, *};
-use crate::linux::signs::{Device, Kernel, Signs, Slower, group, within};
+use crate::guest_rules::{of_amazons, of_maker};
+use crate::linux::signs::{Device, Hardware, Signs, ThisHost, group, within};
 
 /// What a virtual machine's name has in it, and the kind each is. The first
 /// that's found counts, so a `KVM Virtual Machine` is KVM's and a `QEMU
 /// Virtual Machine` is QEMU's, and neither is Hyper-V's.
-const PRODUCTS: [(&str, Virtualization); 12] = [
+const PRODUCTS: [(&str, Virtualization); 13] = [
     ("VMware", Vmware),
     ("VirtualBox", VirtualBox),
     ("Parallels", Parallels),
@@ -27,6 +32,15 @@ const PRODUCTS: [(&str, Virtualization); 12] = [
     ("Bochs", Bochs),
     ("OpenBSD", Vmm),
     ("BHYVE", Bhyve),
+    // Apple's own hypervisor, which gives its guests KVM's devices.
+    ("Apple Virtualization", Generic),
+];
+
+/// What a machine's description says it's a guest of, and the kind each is.
+const DESCRIBED: [(&str, Virtualization); 3] = [
+    ("linux,kvm", Kvm),
+    ("xen,xen", XenGuest),
+    ("vmware", Vmware),
 ];
 
 /// What the first process is told it runs in, and the kind each is.
@@ -38,6 +52,16 @@ const CONTAINERS: [(&str, Virtualization); 6] = [
     ("crio", Crio),
     ("systemd-nspawn", SystemdNspawn),
 ];
+/// The kind a processor says, if it's of a kind that says, which settles it:
+/// one that nothing provides is a physical machine's. Xen only shows itself
+/// this way to a domain it makes up the hardware for.
+fn by_processor(hardware: &impl Hardware) -> Option<Virtualization> {
+    match hardware.processor()? {
+        Xen => Some(XenHvm),
+        kind => Some(kind),
+    }
+}
+
 /// The kind of virtual machine that has a device, if only one does.
 fn by_device(device: Device) -> Option<Virtualization> {
     match (device.vendor, device.device) {
@@ -56,23 +80,24 @@ fn by_device(device: Device) -> Option<Virtualization> {
 /// The kind of machine this is. What the maker called it is read here and
 /// not taken from `dmi`, which on a board with no such record has another
 /// name for it.
-pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
-    Signs::read().kind(&Kernel)
+pub(crate) fn virtualization(dmi: &Dmi) -> Virtualization {
+    Signs::read(dmi.manufacturer.clone()).kind(&ThisHost)
 }
 
 impl Signs {
     /// The first kind there's a sign of, looked for in facter's order, and
     /// then what facter leaves to `virt-what`.
-    fn kind(&self, slower: &impl Slower) -> Virtualization {
+    fn kind(&self, hardware: &impl Hardware) -> Virtualization {
         self.container()
             .or_else(|| self.by_firmware())
             .or_else(|| self.openvz())
             .or_else(|| self.vserver())
             .or_else(|| self.xen())
             .or_else(|| self.by_product())
-            .or_else(|| slower.devices().into_iter().find_map(by_device))
-            .or_else(|| self.by_maker())
-            .or_else(|| slower.processor_is_provided().then_some(Generic))
+            .or_else(|| by_processor(hardware))
+            .or_else(|| self.by_description())
+            .or_else(|| hardware.device_kind(by_device))
+            .or_else(|| of_maker(self.maker.as_deref().unwrap_or_default()))
             .unwrap_or(Physical)
     }
 
@@ -90,10 +115,12 @@ impl Signs {
         }) {
             return Some(Lxc);
         }
-        let told = self.container.as_deref().unwrap_or_default();
-        let known = CONTAINERS.iter().find(|(name, _)| *name == told);
-        let kind = known.map(|(_, kind)| *kind);
-        kind.or_else(|| self.podman_file.then_some(Podman))
+        if let Some(told) = self.container.as_deref() {
+            let known = CONTAINERS.iter().find(|(name, _)| *name == told);
+            // One of a kind that isn't known here is a container all the same.
+            return Some(known.map_or(Generic, |(_, kind)| *kind));
+        }
+        self.podman_file.then_some(Podman)
     }
 
     /// Google's machines say so in their firmware, and a zone of illumos that
@@ -129,10 +156,11 @@ impl Signs {
     /// any with the device they're run through for it, which a guest can
     /// have too.
     fn xen(&self) -> Option<Virtualization> {
-        match self.xen_rights.as_deref() {
-            Some(rights) if rights.contains("control_d") => Some(XenHost),
-            Some(_) => Some(XenGuest),
-            None => self.xen_disk.then_some(XenGuest),
+        let controls = |rights: &String| rights.contains("control_d");
+        if self.xen_rights.as_ref().is_some_and(controls) {
+            Some(XenHost)
+        } else {
+            (self.in_xen || self.xen_disk).then_some(XenGuest)
         }
     }
 
@@ -143,17 +171,20 @@ impl Signs {
         let product = self.product.as_deref().unwrap_or_default();
         let amazon = |vendor: &String| vendor.contains("Amazon EC2");
         if self.bios_vendor.as_ref().is_some_and(amazon) {
-            return (!product.ends_with(".metal")).then_some(Kvm);
+            return of_amazons(product);
         }
         let known = PRODUCTS.iter().find(|(part, _)| product.contains(part));
         known.map(|(_, kind)| *kind)
     }
 
-    /// QEMU makes machines it names after real ones, and with no device of
-    /// KVM's there's nothing to say it's more than QEMU.
-    fn by_maker(&self) -> Option<Virtualization> {
-        let qemu = |maker: &String| maker.contains("QEMU");
-        self.maker.as_ref().is_some_and(qemu).then_some(Qemu)
+    /// A machine described to the kernel by its firmware, as most are that
+    /// aren't PCs, has what it's a guest of in the description.
+    fn by_description(&self) -> Option<Virtualization> {
+        let guest_of = self.described_guest_of.as_deref()?;
+        let known = DESCRIBED
+            .iter()
+            .find(|(start, _)| guest_of.starts_with(start));
+        Some(known.map_or(Generic, |(_, kind)| *kind))
     }
 }
 
@@ -161,39 +192,59 @@ impl Signs {
 mod tests {
     use super::*;
 
-    /// What a made-up host has that takes longer to read.
+    /// The hardware of a made-up host.
     #[derive(Default)]
     struct Made {
+        /// What its processor says, which is nothing on one that can't.
+        processor: Option<Virtualization>,
         devices: Vec<Device>,
-        provided: bool,
     }
 
-    impl Slower for Made {
-        fn devices(&self) -> Vec<Device> {
-            self.devices.clone()
+    impl Hardware for Made {
+        fn processor(&self) -> Option<Virtualization> {
+            self.processor
         }
 
-        fn processor_is_provided(&self) -> bool {
-            self.provided
+        fn device_kind(
+            &self,
+            kind: fn(Device) -> Option<Virtualization>,
+        ) -> Option<Virtualization> {
+            self.devices.iter().copied().find_map(kind)
         }
     }
 
-    /// A host that should have been told before anything slower was read.
-    struct Unread;
+    /// A host that should have been told before its hardware was asked.
+    struct Unasked;
 
-    impl Slower for Unread {
-        fn devices(&self) -> Vec<Device> {
+    impl Hardware for Unasked {
+        fn processor(&self) -> Option<Virtualization> {
+            panic!("the processor was asked")
+        }
+
+        fn device_kind(&self, _: fn(Device) -> Option<Virtualization>) -> Option<Virtualization> {
             panic!("the devices were read")
         }
+    }
 
-        fn processor_is_provided(&self) -> bool {
-            panic!("the processors were read")
+    /// The kind of a host with these signs and hardware that says nothing.
+    fn kind(signs: &Signs) -> Virtualization {
+        signs.kind(&Made::default())
+    }
+
+    /// Hardware whose processor says this of what provides it.
+    fn processor(says: Virtualization) -> Made {
+        Made {
+            processor: Some(says),
+            devices: Vec::new(),
         }
     }
 
-    /// The kind of a host with these signs and nothing slower to tell by.
-    fn kind(signs: &Signs) -> Virtualization {
-        signs.kind(&Made::default())
+    /// Hardware with these devices, and a processor that can't say.
+    fn devices(devices: &[Device]) -> Made {
+        Made {
+            processor: None,
+            devices: devices.to_vec(),
+        }
     }
 
     fn product(name: &str) -> Signs {
@@ -218,11 +269,9 @@ mod tests {
             maker: Some("Dell Inc.".to_string()),
             ..product("PowerEdge R650")
         };
-        let devices = Made {
-            devices: vec![device(0x8086, 0x1237), device(0x10de, 0x1c82)],
-            provided: false,
-        };
-        assert_eq!(ordinary.kind(&devices), Physical);
+        let hardware = devices(&[device(0x8086, 0x1237), device(0x10de, 0x1c82)]);
+        assert_eq!(ordinary.kind(&hardware), Physical);
+        assert_eq!(ordinary.kind(&processor(Physical)), Physical);
     }
 
     #[test]
@@ -253,7 +302,9 @@ mod tests {
         assert_eq!(kind(&told("podman")), Podman);
         assert_eq!(kind(&told("crio")), Crio);
         assert_eq!(kind(&told("systemd-nspawn")), SystemdNspawn);
-        assert_eq!(kind(&told("something-new")), Physical);
+        // One of a kind that isn't known here is a container all the same.
+        assert_eq!(kind(&told("oci")), Generic);
+        assert_eq!(kind(&told("wsl")), Generic);
 
         let podman_file = Signs {
             podman_file: true,
@@ -269,7 +320,7 @@ mod tests {
             bios_vendor: Some("Google".to_string()),
             ..product("Google Compute Engine")
         };
-        assert_eq!(contained.kind(&Unread), Docker);
+        assert_eq!(contained.kind(&Unasked), Docker);
     }
 
     #[test]
@@ -279,11 +330,9 @@ mod tests {
             ..product(name)
         };
         let google = made_by("Google", "Google Compute Engine");
-        assert_eq!(google.kind(&Unread), Gce);
-        assert_eq!(made_by("Amazon EC2", "t3.micro").kind(&Unread), Kvm);
-        // One of Amazon's that's a whole machine to itself.
-        assert_eq!(kind(&made_by("Amazon EC2", "c5.metal")), Physical);
-        assert_eq!(product("VMware Virtual Platform").kind(&Unread), Vmware);
+        assert_eq!(google.kind(&Unasked), Gce);
+        assert_eq!(made_by("Amazon EC2", "t3.micro").kind(&Unasked), Kvm);
+        assert_eq!(product("VMware Virtual Platform").kind(&Unasked), Vmware);
         assert_eq!(kind(&product("VirtualBox")), VirtualBox);
         assert_eq!(kind(&product("Virtual Machine")), HyperV);
         assert_eq!(kind(&product("KVM Virtual Machine")), Kvm);
@@ -292,6 +341,8 @@ mod tests {
         assert_eq!(kind(&product("HVM domU")), XenHvm);
         assert_eq!(kind(&product("BHYVE")), Bhyve);
         assert_eq!(kind(&product("Parallels ARM Virtual Machine")), Parallels);
+        let apples = product("Apple Virtualization Generic Platform");
+        assert_eq!(apples.kind(&Unasked), Generic);
 
         let zone = Signs {
             kernel_version: Some("BrandZ virtual linux".to_string()),
@@ -301,14 +352,51 @@ mod tests {
     }
 
     #[test]
-    fn one_whose_name_says_nothing_is_known_by_its_devices() {
-        let named = product("Standard PC (Q35 + ICH9, 2009)");
-        let with = |devices: &[Device]| {
-            named.kind(&Made {
-                devices: devices.to_vec(),
-                provided: true,
-            })
+    fn the_name_counts_for_more_than_what_the_processor_says() {
+        // VirtualBox gives its guests KVM's name on their processors.
+        assert_eq!(product("VirtualBox").kind(&processor(Kvm)), VirtualBox);
+    }
+
+    #[test]
+    fn one_of_amazons_whole_machines_is_physical() {
+        let metal = |size: &str| Signs {
+            bios_vendor: Some("Amazon EC2".to_string()),
+            ..product(size)
         };
+        assert_eq!(metal("c5.metal").kind(&processor(Physical)), Physical);
+        assert_eq!(metal("m7i.metal-24xl").kind(&processor(Physical)), Physical);
+        assert_eq!(kind(&metal("r8g.metal-24xl")), Physical);
+    }
+
+    #[test]
+    fn one_whose_name_says_nothing_is_what_its_processor_says() {
+        let named = product("Standard PC (Q35 + ICH9, 2009)");
+        assert_eq!(named.kind(&processor(Kvm)), Kvm);
+        assert_eq!(named.kind(&processor(Qemu)), Qemu);
+        assert_eq!(named.kind(&processor(HyperV)), HyperV);
+        // One that isn't known by name is still a hypervisor.
+        assert_eq!(named.kind(&processor(Generic)), Generic);
+        // Xen shows itself this way to a domain it makes up the hardware for.
+        assert_eq!(named.kind(&processor(Xen)), XenHvm);
+
+        // A processor that nothing provides is a physical machine's, whatever
+        // devices it has: a device of KVM's can be a real one.
+        let real = Made {
+            processor: Some(Physical),
+            devices: vec![device(0x1af4, 0x1041)],
+        };
+        assert_eq!(named.kind(&real), Physical);
+        let qemus = Signs {
+            maker: Some("QEMU".to_string()),
+            ..Signs::default()
+        };
+        assert_eq!(qemus.kind(&processor(Kvm)), Kvm);
+    }
+
+    #[test]
+    fn where_the_processor_cannot_say_the_devices_are_gone_by() {
+        let named = product("vServer");
+        let with = |found: &[Device]| named.kind(&devices(found));
         let bridge = device(0x8086, 0x29c0);
         assert_eq!(with(&[bridge, device(0x1af4, 0x1041)]), Kvm);
         assert_eq!(with(&[bridge, device(0x1af4, 0x1000)]), Kvm);
@@ -321,31 +409,30 @@ mod tests {
         let mixed = [bridge, device(0x15ad, 0x0405), device(0x80ee, 0xcafe)];
         assert_eq!(with(&mixed), Vmware);
         // Red Hat makes devices that aren't virtio, and Microsoft ones that
-        // aren't Hyper-V's, so these are only known to be virtual.
-        assert_eq!(with(&[device(0x1af4, 0x1110)]), Generic);
-        assert_eq!(with(&[device(0x1414, 0x0001)]), Generic);
+        // aren't Hyper-V's.
+        assert_eq!(with(&[device(0x1af4, 0x1110)]), Physical);
+        assert_eq!(with(&[device(0x1414, 0x0001)]), Physical);
+
+        // With no device that tells, a machine QEMU made is QEMU's.
+        let qemus = Signs {
+            maker: Some("QEMU".to_string()),
+            ..Signs::default()
+        };
+        assert_eq!(qemus.kind(&devices(&[bridge])), Qemu);
+        assert_eq!(qemus.kind(&devices(&[device(0x1af4, 0x1041)])), Kvm);
     }
 
     #[test]
-    fn one_with_nothing_to_name_it_is_still_told_for_virtual() {
-        let provided = Made {
-            devices: vec![device(0x8086, 0x100e)],
-            provided: true,
+    fn a_machine_described_by_its_firmware_says_what_it_is_a_guest_of() {
+        let described = |guest_of: &str| Signs {
+            described_guest_of: Some(guest_of.to_string()),
+            ..Signs::default()
         };
-        // QEMU's, with the devices of a real machine.
-        let qemus = Signs {
-            maker: Some("QEMU".to_string()),
-            ..product("Standard PC (i440FX + PIIX, 1996)")
-        };
-        assert_eq!(qemus.kind(&provided), Qemu);
-        // One with no maker's record at all, as the smallest have.
-        assert_eq!(Signs::default().kind(&provided), Generic);
-        // A device of KVM's still says more than the maker does.
-        let virtio = Made {
-            devices: vec![device(0x1af4, 0x1041)],
-            provided: true,
-        };
-        assert_eq!(qemus.kind(&virtio), Kvm);
+        assert_eq!(kind(&described("linux,kvm")), Kvm);
+        assert_eq!(kind(&described("xen,xen-4.17")), XenGuest);
+        assert_eq!(kind(&described("vmware")), Vmware);
+        // A hypervisor that isn't known here is one all the same.
+        assert_eq!(kind(&described("something,new")), Generic);
     }
 
     #[test]
@@ -370,12 +457,19 @@ mod tests {
     #[test]
     fn xen_tells_its_first_domain_by_what_it_may_do() {
         let allowed = |rights: &str| Signs {
+            in_xen: true,
             xen_rights: Some(rights.to_string()),
             ..Signs::default()
         };
         assert_eq!(kind(&allowed("control_d\n")), XenHost);
         // A guest has the file too, with nothing in it.
         assert_eq!(kind(&allowed("")), XenGuest);
+        // And one that can't read it is still in a domain.
+        let unread = Signs {
+            in_xen: true,
+            ..Signs::default()
+        };
+        assert_eq!(kind(&unread), XenGuest);
         let disk = Signs {
             xen_disk: true,
             ..product("HVM domU")
@@ -387,7 +481,7 @@ mod tests {
     #[test]
     fn this_host_is_of_some_kind() {
         // Whatever it comes to, reading every sign of it goes through.
-        let kind = Signs::read().kind(&Kernel);
+        let kind = Signs::read(None).kind(&ThisHost);
         assert!(!kind.as_str().is_empty());
     }
 }

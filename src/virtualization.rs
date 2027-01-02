@@ -12,8 +12,8 @@ use serde::{Serialize, Serializer};
 pub enum Virtualization {
     /// A machine that's nothing but itself.
     Physical,
-    /// A virtual machine whose kind nothing says. It's FreeBSD's word for
-    /// one, which facter passes on.
+    /// A virtual machine or container whose kind nothing says. It's
+    /// FreeBSD's word for such a machine, which facter passes on.
     Generic,
     Ahv,
     Bhyve,

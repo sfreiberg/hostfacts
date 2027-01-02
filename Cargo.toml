@@ -29,7 +29,8 @@ dns-lookup = "4"
 serde = { version = "1", features = ["derive"] }
 sysinfo = { version = "0.40.1", default-features = false, features = ["network", "system"] }
 
-# The kernel's release and, on a Mac and FreeBSD, what else it says of itself.
+# The kernel's release and, on a Mac, FreeBSD and NetBSD, what else it says of
+# itself.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

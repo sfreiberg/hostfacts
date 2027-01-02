@@ -22,10 +22,16 @@ compile_error!("hostfacts is written for Linux, macOS, Windows, FreeBSD and NetB
 mod bsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
 mod bsd_mounts;
+// A processor that can say what hypervisor provides it is asked, where the
+// system doesn't say for it.
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
+mod cpuid;
 #[cfg(target_os = "freebsd")]
 mod freebsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod fsstat;
+#[cfg(any(target_os = "linux", windows))]
+mod guest_rules;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
 mod leases;
 #[cfg(target_os = "linux")]
@@ -38,6 +44,8 @@ mod mount_rules;
 mod mount_space;
 #[cfg(target_os = "netbsd")]
 mod netbsd;
+#[cfg(all(any(target_os = "linux", windows), not(target_arch = "x86_64")))]
+mod no_cpuid;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod privacy_addresses;
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
@@ -51,6 +59,8 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
+use cpuid as processor;
 #[cfg(target_os = "freebsd")]
 use freebsd as platform;
 #[cfg(target_os = "linux")]
@@ -59,6 +69,8 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "netbsd")]
 use netbsd as platform;
+#[cfg(all(any(target_os = "linux", windows), not(target_arch = "x86_64")))]
+use no_cpuid as processor;
 #[cfg(windows)]
 use windows as platform;
 
@@ -103,10 +115,10 @@ impl std::error::Error for Error {}
 /// - `os.architecture` spells `x86_64` and `arm64` one way on every system.
 /// - Memory is in bytes only.
 /// - `services` lists what's installed, which facter has no fact for.
-/// - `virtual` is told from what the kernel shows, and `virt-what`, `lspci`
-///   and `vmware` aren't run, so it has none of the kinds only they tell. A
-///   virtual machine that nothing names is `generic`, or `qemu` if QEMU made
-///   it, where facter has `physical`.
+/// - `virtual` is told from what the kernel and the processor say, and
+///   `virt-what`, `lspci` and `vmware` aren't run, so it has none of the
+///   kinds only they tell. A virtual machine or container that nothing names
+///   is `generic`, where facter has `physical`.
 /// - In `mountpoints`, a filesystem on Linux that doesn't say how full it is
 ///   within a second is given as holding nothing, and isn't waited for.
 #[derive(Debug, Clone, PartialEq, Serialize)]

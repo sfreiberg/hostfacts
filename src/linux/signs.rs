@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::said;
+use crate::{Virtualization, said};
 
 /// One of the devices on the PCI bus, by the numbers of its maker and itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,55 +38,65 @@ pub(super) struct Signs {
     pub(super) openvz: bool,
     /// What the kernel says of this process.
     pub(super) status: String,
-    /// What Xen lets this domain do, which it only says to its domains.
+    /// Whether the kernel has what it only has in a Xen domain.
+    pub(super) in_xen: bool,
+    /// What Xen lets this domain do, where that can be read.
     pub(super) xen_rights: Option<String>,
     /// Whether a disk is one Xen gives a guest.
     pub(super) xen_disk: bool,
+    /// What the firmware's description of the hardware says it's a guest
+    /// of, on the machines that are described that way.
+    pub(super) described_guest_of: Option<String>,
 }
 
-/// What takes longer to read, and is only read when nothing else tells.
-pub(super) trait Slower {
-    /// The PCI devices, in the order of their places on the bus.
-    fn devices(&self) -> Vec<Device>;
-    /// Whether the processor says it's one a hypervisor provides.
-    fn processor_is_provided(&self) -> bool;
+/// What the hardware itself says, which is asked when nothing quicker tells.
+pub(super) trait Hardware {
+    /// What the processor says provides it, if it's of a kind that says.
+    fn processor(&self) -> Option<Virtualization>;
+    /// The first kind that one of the PCI devices is told for, taking them
+    /// in the order of their places on the bus.
+    fn device_kind(&self, kind: fn(Device) -> Option<Virtualization>) -> Option<Virtualization>;
 }
 
 /// This host's own.
-pub(super) struct Kernel;
+pub(super) struct ThisHost;
 
-impl Slower for Kernel {
-    fn devices(&self) -> Vec<Device> {
-        devices(Path::new("/sys/bus/pci/devices"))
+impl Hardware for ThisHost {
+    fn processor(&self) -> Option<Virtualization> {
+        crate::processor::hypervisor()
     }
 
-    fn processor_is_provided(&self) -> bool {
-        fs::read_to_string("/proc/cpuinfo").is_ok_and(|processors| flagged(&processors))
+    fn device_kind(&self, kind: fn(Device) -> Option<Virtualization>) -> Option<Virtualization> {
+        devices(Path::new("/sys/bus/pci/devices")).find_map(kind)
     }
 }
 
 impl Signs {
-    pub(super) fn read() -> Self {
+    /// Reads them. `maker` is who made the machine, which is read already.
+    pub(super) fn read(maker: Option<String>) -> Self {
         let read = |path: &str| fs::read_to_string(path).ok();
         let exists = |path: &str| Path::new(path).exists();
         let told = fs::read("/proc/1/environ")
             .ok()
             .and_then(|environment| variable(&environment, "container"));
+        let described = fs::read("/sys/firmware/devicetree/base/hypervisor/compatible").ok();
         Self {
             cgroups: read("/proc/1/cgroup").unwrap_or_default(),
             docker_file: exists("/.dockerenv"),
             podman_file: exists("/run/.containerenv"),
-            container: told.or_else(|| said(read("/run/systemd/container"))),
+            container: said(told).or_else(|| said(read("/run/systemd/container"))),
             bios_vendor: said(read("/sys/class/dmi/id/bios_vendor")),
-            maker: said(read("/sys/class/dmi/id/sys_vendor")),
+            maker,
             product: said(read("/sys/class/dmi/id/product_name")),
             kernel_version: crate::unix::named(|name| &name.version),
             openvz: fs::read_dir("/proc/vz").is_ok_and(|mut kept| kept.next().is_some())
                 && !Path::new("/proc/lve/list").is_file(),
             status: read("/proc/self/status").unwrap_or_default(),
+            in_xen: exists("/proc/xen"),
             xen_rights: read("/proc/xen/capabilities"),
             // One that's only a link was made by hand, for a guest of another kind.
             xen_disk: fs::symlink_metadata("/dev/xvda1").is_ok_and(|disk| !disk.is_symlink()),
+            described_guest_of: described.as_deref().and_then(first_text),
         }
     }
 
@@ -99,16 +109,10 @@ impl Signs {
     }
 }
 
-/// Whether the first processor the kernel lists has the flag a hypervisor
-/// sets on the ones it provides. Only some kinds of processor have flags.
-fn flagged(processors: &str) -> bool {
-    let mut flags = processors.lines().filter_map(|line| {
-        let (name, flags) = line.split_once(':')?;
-        (name.trim() == "flags").then_some(flags)
-    });
-    flags
-        .next()
-        .is_some_and(|flags| flags.split_whitespace().any(|flag| flag == "hypervisor"))
+/// The first of the pieces of text in something, each of which ends in a NUL.
+fn first_text(texts: &[u8]) -> Option<String> {
+    let first = texts.split(|byte| *byte == 0).next()?;
+    said(Some(String::from_utf8_lossy(first).into_owned()))
 }
 
 /// The path of a control group, which comes after its number and what it
@@ -134,24 +138,22 @@ fn variable(environment: &[u8], name: &str) -> Option<String> {
 }
 
 /// The devices on the PCI bus, in the order of their places on it, which is
-/// the order `lspci` lists them in. A host without the bus has none.
-fn devices(bus: &Path) -> Vec<Device> {
-    let Ok(places) = fs::read_dir(bus) else {
-        return Vec::new();
-    };
-    let mut places: Vec<_> = places.flatten().map(|place| place.path()).collect();
+/// the order `lspci` lists them in. Each is read as it's come to, so that
+/// one that tells is the last one read. A host without the bus has none.
+fn devices(bus: &Path) -> impl Iterator<Item = Device> {
+    let places = fs::read_dir(bus).into_iter().flatten().flatten();
+    let mut places: Vec<_> = places.map(|place| place.path()).collect();
     places.sort();
     let number = |place: &Path, of: &str| {
         let written = fs::read_to_string(place.join(of)).ok()?;
         u16::from_str_radix(written.trim().trim_start_matches("0x"), 16).ok()
     };
-    let described = places.iter().filter_map(|place| {
+    places.into_iter().filter_map(move |place| {
         Some(Device {
-            vendor: number(place, "vendor")?,
-            device: number(place, "device")?,
+            vendor: number(&place, "vendor")?,
+            device: number(&place, "device")?,
         })
-    });
-    described.collect()
+    })
 }
 
 #[cfg(test)]
@@ -178,19 +180,33 @@ mod tests {
     }
 
     #[test]
-    fn a_processor_says_if_a_hypervisor_provides_it() {
-        let guest = "processor\t: 0\nflags\t\t: fpu vme hypervisor lahf_lm\n";
-        assert!(flagged(guest));
-        let host = "processor\t: 0\nflags\t\t: fpu vme lahf_lm\nbugs\t\t: hypervisor\n";
-        assert!(!flagged(host));
-        // A kind of processor that has no flags.
-        assert!(!flagged("processor\t: 0\nFeatures\t: fp asimd\n"));
-        assert!(!flagged(""));
+    fn the_first_of_several_pieces_of_text_is_taken() {
+        assert_eq!(first_text(b"linux,kvm\0"), Some("linux,kvm".to_string()));
+        assert_eq!(
+            first_text(b"xen,xen-4.17\0xen,xen\0"),
+            Some("xen,xen-4.17".to_string())
+        );
+        assert_eq!(first_text(b""), None);
+        assert_eq!(first_text(b"\0"), None);
+    }
+
+    #[test]
+    fn the_processor_and_the_kernel_agree_on_whether_it_is_provided() {
+        // The kernel lists the same flag the processor is asked for, on the
+        // kinds of processor that have it.
+        let listed = fs::read_to_string("/proc/cpuinfo").unwrap();
+        let flags = listed.lines().find(|line| line.starts_with("flags"));
+        let flagged =
+            flags.is_some_and(|flags| flags.split_whitespace().any(|flag| flag == "hypervisor"));
+        match ThisHost.processor() {
+            Some(kind) => assert_eq!(kind != Virtualization::Physical, flagged, "{kind}"),
+            None => assert!(!flagged),
+        }
     }
 
     #[test]
     fn this_hosts_signs_can_be_read() {
-        let signs = Signs::read();
+        let signs = Signs::read(None);
         // Every process has a name, whatever else is said of it.
         assert!(signs.status.starts_with("Name:"), "{}", signs.status);
         assert!(signs.kernel_version.is_some());
@@ -211,9 +227,9 @@ mod tests {
         // One that can't be read is left out.
         fs::create_dir_all(bus.join("0000:00:01.0")).unwrap();
 
-        let read = devices(&bus);
+        let read: Vec<Device> = devices(&bus).collect();
         fs::remove_dir_all(&bus).unwrap();
         assert_eq!(read, [device(0x8086, 0x1237), device(0x1af4, 0x1000)]);
-        assert_eq!(devices(&bus), []);
+        assert_eq!(devices(&bus).count(), 0);
     }
 }
