@@ -58,3 +58,11 @@ fn every_mount_listed_is_at_a_path_and_no_fuller_than_full() {
         assert!(space.capacity.ends_with('%'), "{path}");
     }
 }
+
+#[test]
+fn the_load_is_averaged_over_three_lengths_of_time() {
+    let load = facts().load_averages.unwrap();
+    for average in [load.one, load.five, load.fifteen] {
+        assert!(average.is_finite() && average >= 0.0, "{average}");
+    }
+}

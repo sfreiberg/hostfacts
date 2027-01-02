@@ -212,6 +212,8 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   the kernel's `vbox`, and a kind the kernel names that isn't known here is
   `generic`, where facter passes the name on. NetBSD's kinds are given
   facter's names from other systems, as facter doesn't run there.
+- `load_averages` is on every system but Windows, which keeps none. facter
+  has it on Linux, a Mac and FreeBSD.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 - In `mountpoints`, a filesystem on Linux gets a second to say how full it

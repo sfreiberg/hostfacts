@@ -6,8 +6,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use sysinfo::System;
 
-use crate::Processors;
 use crate::os::{self, Release};
+use crate::{LoadAverages, Processors};
 
 /// How a host's processors are made up, where the system says.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -19,6 +19,17 @@ pub(crate) struct Topology {
 
 /// Asks the resolver for a host's canonical name.
 pub(crate) const AI_CANONNAME: i32 = libc::AI_CANONNAME;
+
+/// How much the host has had to do of late, if the kernel says, as every
+/// Unix's does.
+pub(crate) fn load_averages() -> Option<LoadAverages> {
+    let load = System::load_average().ok()?;
+    Some(LoadAverages {
+        one: load.one,
+        five: load.five,
+        fifteen: load.fifteen,
+    })
+}
 
 /// The kernel's release, as `uname -r` prints it.
 pub(crate) fn kernel_release() -> Option<String> {

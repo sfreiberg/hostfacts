@@ -4,6 +4,7 @@
 //! otherwise.
 
 pub mod hypervisors;
+mod load;
 mod mountpoints;
 mod networking;
 mod os;
@@ -82,6 +83,7 @@ use serde::Serialize;
 use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 
 pub use hypervisors::Hypervisors;
+pub use load::LoadAverages;
 pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
@@ -157,6 +159,10 @@ pub struct Facts {
     /// facter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hypervisors: Option<Hypervisors>,
+    /// How much the host has had to do of late, which changes by the moment.
+    /// Left out on Windows, which keeps no such averages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_averages: Option<LoadAverages>,
     /// Every filesystem that's mounted, by the path it's mounted at. Left out
     /// if they couldn't be listed, which `errors` then says, and on Windows,
     /// whose volumes aren't read yet.
@@ -327,6 +333,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
         is_virtual: machine.kind.is_virtual(),
         virtualization: machine.kind,
         hypervisors: machine.inside,
+        load_averages: platform::load_averages(),
         mountpoints,
         filesystems: mounts.filesystems,
         services: platform::services(),
@@ -419,9 +426,11 @@ mod tests {
     fn gathering_twice_gives_the_same_facts() {
         // Whoever keeps a history of these would fill it with false changes. The
         // resolver is left out, as it can answer one time and be too slow the next.
-        // Nor is what's mounted, as how full it is changes by the moment.
+        // Nor is what's mounted, as how full it is changes by the moment, nor
+        // how much the host has had to do.
         let named = || {
             let mut facts = gather_named(Some("web-1"), Some("web-1.example.com")).unwrap();
+            facts.load_averages = None;
             facts.mountpoints = None;
             facts
         };
