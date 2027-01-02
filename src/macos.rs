@@ -8,15 +8,17 @@ use std::time::{Duration, Instant};
 
 use sysinfo::System;
 
+use crate::Virtualization::{self, *};
 use crate::bsd_mounts::{self, Listed as ListedMount, bit};
 use crate::mount_space::Usage;
 use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::{MacVersion, Macosx, Os};
 use crate::route_socket::Layout;
-use crate::sysctl::{bytes, number};
+use crate::sysctl::text;
+use crate::sysctl_number::number;
 use crate::unix::Topology;
-use crate::{Processors, Space};
+use crate::{Dmi, Processors, Space};
 
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
 
@@ -136,6 +138,30 @@ fn printed_within(mut program: Command, limit: Duration) -> Option<String> {
     Some(printed)
 }
 
+/// The kind of machine this is. The kernel says whether it's a virtual one,
+/// and the model says if it's VMware's or Parallels'.
+pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
+    let model = text(c"hw.model");
+    let guest = number(c"kern.hv_vmm_present").is_some_and(|present| present != 0);
+    kind(model.as_deref(), guest)
+}
+
+/// The kind of machine with this model. `guest` is whether the kernel says
+/// it's a virtual one, which an old kernel doesn't say.
+fn kind(model: Option<&str>, guest: bool) -> Virtualization {
+    let model = model.unwrap_or_default();
+    if model.starts_with("VMware") {
+        Vmware
+    } else if model.starts_with("Parallels") {
+        Parallels
+    } else if guest {
+        // Such as one of Apple's own, which facter takes for a physical Mac.
+        Generic
+    } else {
+        Physical
+    }
+}
+
 /// The interface the system would leave by to reach an address.
 pub(crate) fn route_interface(target: IpAddr) -> Option<String> {
     let layout = Layout {
@@ -202,17 +228,41 @@ fn version(full: &str) -> Option<MacVersion> {
     Some(version)
 }
 
-/// Text the kernel keeps under a name.
-fn text(name: &std::ffi::CStr) -> Option<String> {
-    let value = bytes(name)?;
-    let text = String::from_utf8(value).ok()?;
-    let text = text.trim_end_matches('\0').trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_is_physical_unless_something_says_otherwise() {
+        assert_eq!(kind(Some("Mac16,8"), false), Physical);
+        assert_eq!(kind(None, false), Physical);
+    }
+
+    #[test]
+    fn a_virtual_mac_is_known_by_its_model_where_that_says() {
+        assert_eq!(kind(Some("VMware7,1"), true), Vmware);
+        assert_eq!(kind(Some("Parallels19,1"), true), Parallels);
+        // An old kernel doesn't say it's a guest, and the model still does.
+        assert_eq!(kind(Some("VMware7,1"), false), Vmware);
+    }
+
+    #[test]
+    fn a_virtual_mac_of_no_known_kind_is_still_virtual() {
+        assert_eq!(kind(Some("VirtualMac2,1"), true), Generic);
+        // VirtualBox gives its guests the model of a real Mac.
+        assert_eq!(kind(Some("MacBookPro11,3"), true), Generic);
+        assert_eq!(kind(None, true), Generic);
+    }
+
+    #[test]
+    fn this_macs_kind_agrees_with_its_kernel() {
+        // An old kernel doesn't say, and then there's nothing to agree with.
+        let Some(present) = number(c"kern.hv_vmm_present") else {
+            return;
+        };
+        let kind = virtualization(&Dmi::default());
+        assert_eq!(kind != Physical, present != 0, "{kind}");
+    }
 
     #[test]
     fn how_full_a_mount_is_is_out_of_everything_it_holds() {

@@ -1,6 +1,6 @@
 //! What Linux, macOS and the BSDs all answer the same way.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, c_char};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -22,6 +22,11 @@ pub(crate) const AI_CANONNAME: i32 = libc::AI_CANONNAME;
 
 /// The kernel's release, as `uname -r` prints it.
 pub(crate) fn kernel_release() -> Option<String> {
+    named(|name| &name.release)
+}
+
+/// One of the things the kernel says of itself, as `uname` prints them.
+pub(crate) fn named(part: impl Fn(&libc::utsname) -> &[c_char]) -> Option<String> {
     let mut name = MaybeUninit::<libc::utsname>::uninit();
     // SAFETY: `uname` fills in the whole of what it's given, and says if it couldn't.
     if unsafe { libc::uname(name.as_mut_ptr()) } != 0 {
@@ -29,9 +34,9 @@ pub(crate) fn kernel_release() -> Option<String> {
     }
     // SAFETY: it said it filled it in.
     let name = unsafe { name.assume_init() };
-    // SAFETY: each field it fills in ends with a NUL.
-    let release = unsafe { CStr::from_ptr(name.release.as_ptr()) };
-    crate::said(Some(release.to_string_lossy().into_owned()))
+    // SAFETY: each part it fills in ends with a NUL.
+    let said = unsafe { CStr::from_ptr(part(&name).as_ptr()) };
+    crate::said(Some(said.to_string_lossy().into_owned()))
 }
 
 /// A socket to ask the kernel through, which closes when it's done with.

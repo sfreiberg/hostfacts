@@ -192,3 +192,28 @@ fn the_filesystems_are_ones_the_kernel_keeps_on_disks() {
         on_disks.iter().all(|name| *name == "fuseblk")
     );
 }
+
+#[test]
+fn the_kind_of_machine_is_the_one_systemd_detects() {
+    let facts = facts();
+    // It names what it detects, or prints `none` and fails. Anything else
+    // is no answer to compare with.
+    let (named, detected) = ran("systemd-detect-virt", &[]);
+    assert_eq!(named, detected != "none", "{detected}");
+    assert!(!detected.is_empty());
+    assert_eq!(facts.is_virtual, named, "{detected}");
+    // Its names for the kinds that facter has one name for too.
+    let named = [
+        ("microsoft", "hyperv"),
+        ("wsl", "wsl"),
+        ("vmware", "vmware"),
+        ("oracle", "virtualbox"),
+        ("docker", "docker"),
+        ("lxc", "lxc"),
+        ("podman", "podman"),
+        ("systemd-nspawn", "systemd_nspawn"),
+    ];
+    if let Some((_, kind)) = named.iter().find(|(name, _)| *name == detected) {
+        assert_eq!(facts.virtualization.as_str(), *kind);
+    }
+}

@@ -4,10 +4,14 @@
 
 #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
 mod bsdlike;
+#[cfg(target_os = "freebsd")]
+mod freebsd;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "netbsd")]
+mod netbsd;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod privacy;
 #[cfg(unix)]

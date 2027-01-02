@@ -5,13 +5,16 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
-use crate::Processors;
+use crate::Virtualization::{self, *};
 use crate::bsd_mounts::bit;
 use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
+use crate::sysctl::text;
+use crate::sysctl_number::number;
 use crate::unix::Topology;
+use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
 pub(crate) use crate::unix::{AI_CANONNAME, kernel_release, services};
@@ -58,12 +61,42 @@ pub(crate) fn os() -> Os {
 /// The kernel says how many threads each core has. It only says how many
 /// processors are fitted as it starts, so that and the cores of each are left out.
 pub(crate) fn processors(system: &System) -> Processors {
-    let threads = crate::sysctl::number(c"kern.smp.threads_per_core");
+    let threads = number(c"kern.smp.threads_per_core");
     let topology = Topology {
         threads: threads.filter(|threads| *threads > 0),
         ..Topology::default()
     };
     crate::unix::processors(system, topology)
+}
+
+/// The kind of machine this is, which the kernel says: whether it's in a
+/// jail, and what it's a guest of.
+pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
+    let jailed = number(c"security.jail.jailed").is_some_and(|jailed| jailed != 0);
+    kind(jailed, text(c"kern.vm_guest").as_deref())
+}
+
+/// The kind of machine the kernel describes. One it has a name for that
+/// isn't known here is still a virtual machine of some kind.
+///
+/// Xen's first domain isn't told from its others, as the kernel calls them
+/// the same.
+fn kind(jailed: bool, guest: Option<&str>) -> Virtualization {
+    if jailed {
+        return Jail;
+    }
+    match guest {
+        None | Some("none") => Physical,
+        Some("hv") => HyperV,
+        Some("vbox") => VirtualBox,
+        Some("xen") => XenGuest,
+        Some("kvm") => Kvm,
+        Some("vmware") => Vmware,
+        Some("bhyve") => Bhyve,
+        Some("parallels") => Parallels,
+        Some("nvmm") => Nvmm,
+        Some(_) => Generic,
+    }
 }
 
 /// The interface the system would leave by to reach an address.
@@ -89,6 +122,23 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    #[test]
+    fn the_kind_of_machine_is_named_as_facter_names_it() {
+        assert_eq!(kind(false, Some("none")), Physical);
+        assert_eq!(kind(false, None), Physical);
+        assert_eq!(kind(false, Some("hv")), HyperV);
+        assert_eq!(kind(false, Some("vbox")), VirtualBox);
+        assert_eq!(kind(false, Some("xen")), XenGuest);
+        assert_eq!(kind(false, Some("kvm")), Kvm);
+        assert_eq!(kind(false, Some("bhyve")), Bhyve);
+        assert_eq!(kind(false, Some("generic")), Generic);
+        // One the kernel has a name for that isn't known here.
+        assert_eq!(kind(false, Some("something-new")), Generic);
+        // A jail is a jail, whatever the machine it's on.
+        assert_eq!(kind(true, Some("kvm")), Jail);
+        assert_eq!(kind(true, Some("none")), Jail);
+    }
 
     #[test]
     fn the_kernel_says_which_interface_leads_to_the_host_itself() {

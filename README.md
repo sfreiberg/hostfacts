@@ -1,8 +1,8 @@
 # hostfacts
 
 hostfacts reports facts about the machine it runs on: the operating system,
-processors, memory, hostname, network addresses, hardware and mounted
-filesystems. It's a Rust
+processors, memory, hostname, network addresses, hardware, mounted
+filesystems and whether it's a virtual machine. It's a Rust
 library with a command-line tool on top, along the lines of Puppet's
 [facter](https://github.com/puppetlabs/facter), and it uses facter's fact
 names wherever they make sense.
@@ -144,6 +144,53 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
   when it has another that reaches as far, as those are replaced about daily.
   facter takes the first of each. Every address is still listed under
   `bindings` and `bindings6`. NetBSD's privacy addresses aren't told apart yet.
+- `virtual` and `is_virtual` are told without running anything: from the
+  kernel's own files on Linux, a `sysctl` on a Mac, FreeBSD and NetBSD, and
+  the maker and model on Windows. facter also runs `virt-what`, `vmware` and
+  `lspci` where they're installed. The few kinds only `virt-what` tells, such
+  as `zlinux`, are never reported.
+- On Linux and Windows, a machine its maker's name doesn't tell is asked of
+  its processor, which on a PC says what hypervisor provides it. That tells
+  KVM from QEMU without it, and names a machine of KVM's that a hosting
+  company has given its own name, which facter has for `physical` on Windows.
+  A processor that nothing provides is a physical machine's.
+- On Linux, where the processor can't say, as on Arm, the machine's
+  description of itself is read for what it's a guest of, and then the PCI
+  devices, from `/sys` where `lspci` reads them. A machine QEMU made that has
+  none of KVM's is `qemu`. Google's devices aren't looked for, as its machines
+  are known by their firmware first.
+- A `QEMU Virtual Machine`, which is what QEMU calls one on Arm without KVM,
+  is `qemu`. facter has it for `hyperv`.
+- A virtual machine or container whose kind nothing says is `generic`, which
+  is FreeBSD's word for one, where facter has `physical` or the machine the
+  container is on. That's a hypervisor or a container of a kind that isn't
+  known here, and on a Mac one the kernel says is a guest, such as any on
+  Apple's own hypervisor. A Mac on VMware or Parallels is known by its model.
+  facter also tells VirtualBox by its firmware and older versions of
+  Parallels by their network card, which aren't read, so those are `generic`
+  too.
+- Windows's own Linux is `wsl`, which is systemd's name for it, as facter has
+  none.
+- The same machine can be a different kind on Linux and on Windows, as in
+  facter, whose rules for the two this follows: Nutanix's is `ahv` on Windows
+  and `kvm` on Linux, OpenStack's `openstack` and `kvm`, and Xen's `xen` and
+  `xenu` or `xenhvm`.
+- A container is also known by what systemd and Podman note of it under
+  `/run`, so it's told for one whoever asks. facter reads only what the first
+  process is told, which takes root. A container in a Kubernetes pod shows
+  nothing of itself and is taken for its host, as in facter.
+- Xen's first domain, `xen0`, is the one Xen lets control the others. facter
+  takes any domain with the device they're run through for it. On FreeBSD and
+  NetBSD the kernel calls every domain the same, so the first is `xenu` too.
+- One of Amazon's machines that's a whole machine to itself, such as
+  `c5.metal`, is `physical`. facter has every one of Amazon's as `kvm`. One
+  of Google's that's a whole machine is still `gce`, as in facter.
+- LXC is told by a control group under `/lxc/`. facter's rule for it never
+  matches what the kernel writes.
+- On FreeBSD, VirtualBox is `virtualbox` as it is elsewhere, where facter has
+  the kernel's `vbox`, and a kind the kernel names that isn't known here is
+  `generic`, where facter passes the name on. NetBSD's kinds are given
+  facter's names from other systems, as facter doesn't run there.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.
 - In `mountpoints`, a filesystem on Linux gets a second to say how full it

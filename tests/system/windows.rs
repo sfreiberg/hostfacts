@@ -189,3 +189,17 @@ fn what_is_mounted_is_not_listed_yet() {
     assert_eq!(facts.filesystems, None);
     assert_eq!(facts.errors, []);
 }
+
+#[test]
+fn the_kind_of_machine_is_told_by_the_model_windows_gives() {
+    let facts = facts();
+    let system = "$s = Get-CimInstance Win32_ComputerSystem; $s.Manufacturer; $s.Model";
+    let [manufacturer, model] = &powershell(system)[..] else {
+        panic!("Windows didn't say who made the machine and what it is");
+    };
+    let hyperv = manufacturer.starts_with("microsoft") && model.starts_with("virtual machine");
+    assert_eq!(facts.virtualization.as_str() == "hyperv", hyperv, "{model}");
+    if hyperv {
+        assert!(facts.is_virtual);
+    }
+}
