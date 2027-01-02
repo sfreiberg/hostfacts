@@ -210,6 +210,6 @@ fn the_kind_of_machine_is_the_one_systemd_detects() {
         ("systemd-nspawn", "systemd_nspawn"),
     ];
     if let Some((_, kind)) = named.iter().find(|(name, _)| *name == detected) {
-        assert_eq!(facts.virtualization, *kind);
+        assert_eq!(facts.virtualization.as_str(), *kind);
     }
 }

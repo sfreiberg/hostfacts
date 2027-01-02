@@ -85,5 +85,5 @@ fn a_mac_is_virtual_when_its_kernel_says_so() {
     }
     let guest = present != "0";
     assert_eq!(facts.is_virtual, guest, "{}", facts.virtualization);
-    assert_eq!(facts.virtualization == "physical", !guest);
+    assert_eq!(facts.virtualization.as_str() == "physical", !guest);
 }

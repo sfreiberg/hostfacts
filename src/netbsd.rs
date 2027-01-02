@@ -5,15 +5,14 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
+use crate::Virtualization::{self, *};
 use crate::bsd_mounts::{self, Listed as ListedMount, bit, text};
 use crate::mountpoints::Mounts;
 use crate::networking::Listed;
 use crate::os::Os;
 use crate::route_socket::Layout;
 use crate::sysctl;
-use crate::unix::GENERIC;
 use crate::unix::{Topology, unsigned};
-use crate::virtualization::PHYSICAL;
 use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
@@ -86,8 +85,8 @@ pub(crate) fn processors(system: &System) -> Processors {
 
 /// The kind of machine this is. The kernel says what it's a guest of on the
 /// processors it can tell with, and elsewhere it's taken for a physical one.
-pub(crate) fn virtualization(_dmi: &Dmi) -> String {
-    kind(sysctl::text(c"machdep.hypervisor").as_deref()).to_string()
+pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
+    kind(sysctl::text(c"machdep.hypervisor").as_deref())
 }
 
 /// What the kernel calls a hypervisor, named as facter names it. facter
@@ -95,18 +94,18 @@ pub(crate) fn virtualization(_dmi: &Dmi) -> String {
 ///
 /// Xen's first domain isn't told from its others, as the kernel calls them
 /// the same.
-fn kind(hypervisor: Option<&str>) -> &'static str {
+fn kind(hypervisor: Option<&str>) -> Virtualization {
     match hypervisor {
-        None | Some("none") => PHYSICAL,
-        Some("KVM") => "kvm",
-        Some("VMware") => "vmware",
-        Some("VirtualBox") => "virtualbox",
-        Some("Hyper-V") => "hyperv",
-        Some("XenPV" | "XenPVH") => "xenu",
-        Some("XenHVM" | "XenPVHVM") => "xenhvm",
-        Some("NVMM") => "nvmm",
+        None | Some("none") => Physical,
+        Some("KVM") => Kvm,
+        Some("VMware") => Vmware,
+        Some("VirtualBox") => VirtualBox,
+        Some("Hyper-V") => HyperV,
+        Some("XenPV" | "XenPVH") => XenGuest,
+        Some("XenHVM" | "XenPVHVM") => XenHvm,
+        Some("NVMM") => Nvmm,
         // One the kernel can't put a name to, or that's new since this was.
-        Some(_) => GENERIC,
+        Some(_) => Generic,
     }
 }
 
@@ -136,18 +135,18 @@ mod tests {
 
     #[test]
     fn the_kind_of_machine_is_named_as_facter_names_it() {
-        assert_eq!(kind(Some("none")), PHYSICAL);
+        assert_eq!(kind(Some("none")), Physical);
         // A processor the kernel can't tell with.
-        assert_eq!(kind(None), PHYSICAL);
-        assert_eq!(kind(Some("KVM")), "kvm");
-        assert_eq!(kind(Some("VMware")), "vmware");
-        assert_eq!(kind(Some("VirtualBox")), "virtualbox");
-        assert_eq!(kind(Some("Hyper-V")), "hyperv");
-        assert_eq!(kind(Some("XenPV")), "xenu");
-        assert_eq!(kind(Some("XenPVHVM")), "xenhvm");
-        assert_eq!(kind(Some("NVMM")), "nvmm");
-        assert_eq!(kind(Some("generic")), GENERIC);
-        assert_eq!(kind(Some("GenPVH")), GENERIC);
+        assert_eq!(kind(None), Physical);
+        assert_eq!(kind(Some("KVM")), Kvm);
+        assert_eq!(kind(Some("VMware")), Vmware);
+        assert_eq!(kind(Some("VirtualBox")), VirtualBox);
+        assert_eq!(kind(Some("Hyper-V")), HyperV);
+        assert_eq!(kind(Some("XenPV")), XenGuest);
+        assert_eq!(kind(Some("XenPVHVM")), XenHvm);
+        assert_eq!(kind(Some("NVMM")), Nvmm);
+        assert_eq!(kind(Some("generic")), Generic);
+        assert_eq!(kind(Some("GenPVH")), Generic);
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod mounts;
 mod os_release;
 mod privacy;
 mod route;
+mod signs;
 mod space;
 mod topology;
 mod virtualization;

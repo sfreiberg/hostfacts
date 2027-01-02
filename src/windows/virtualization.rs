@@ -3,18 +3,18 @@
 use windows_registry::LOCAL_MACHINE;
 
 use crate::Dmi;
-use crate::virtualization::PHYSICAL;
+use crate::Virtualization::{self, *};
 
 /// What the models of virtual machines start with, and the kind each is.
-const MODELS: [(&str, &str); 8] = [
-    ("VirtualBox", "virtualbox"),
-    ("VMware", "vmware"),
-    ("KVM", "kvm"),
-    ("Bochs", "bochs"),
-    ("Google", "gce"),
-    ("OpenStack", "openstack"),
-    ("AHV", "ahv"),
-    ("Parallels", "parallels"),
+const MODELS: [(&str, Virtualization); 8] = [
+    ("VirtualBox", VirtualBox),
+    ("VMware", Vmware),
+    ("KVM", Kvm),
+    ("Bochs", Bochs),
+    ("Google", Gce),
+    ("OpenStack", OpenStack),
+    ("AHV", Ahv),
+    ("Parallels", Parallels),
 ];
 
 /// Where Windows keeps every PCI device it has seen, each under its maker's
@@ -26,10 +26,10 @@ const VIRTIO: &str = "VEN_1AF4&DEV_10";
 
 /// The kind of machine this is. A virtual one's maker and model are its
 /// hypervisor's, which is how facter tells too.
-pub(crate) fn virtualization(dmi: &Dmi) -> String {
+pub(crate) fn virtualization(dmi: &Dmi) -> Virtualization {
     let manufacturer = dmi.manufacturer.as_deref().unwrap_or_default();
     let model = dmi.product.name.as_deref().unwrap_or_default();
-    kind(manufacturer, model, has_virtio).to_string()
+    kind(manufacturer, model, has_virtio)
 }
 
 /// Whether Windows has seen a virtio device.
@@ -43,24 +43,24 @@ fn has_virtio() -> bool {
 
 /// The kind of machine with this maker and model. `has_virtio` is asked only
 /// of a machine QEMU made, which is KVM's if it has such a device.
-fn kind(manufacturer: &str, model: &str, has_virtio: impl FnOnce() -> bool) -> &'static str {
+fn kind(manufacturer: &str, model: &str, has_virtio: impl FnOnce() -> bool) -> Virtualization {
     let by_model = MODELS.iter().find(|(start, _)| model.starts_with(start));
     if let Some((_, kind)) = by_model {
-        kind
+        *kind
     } else if model.starts_with("Virtual Machine") && manufacturer.starts_with("Microsoft") {
-        "hyperv"
+        HyperV
     } else if manufacturer.starts_with("Xen") {
-        "xen"
+        Xen
     } else if manufacturer.starts_with("Amazon EC2") && !model.ends_with(".metal") {
         // Amazon's newer machines run on KVM, but for the ones that are a
         // whole machine to themselves.
-        "kvm"
+        Kvm
     } else if manufacturer.starts_with("QEMU") {
         // facter has these for physical. QEMU names its machines after real
         // ones, and without a device of KVM's it's only known to be QEMU.
-        if has_virtio() { "kvm" } else { "qemu" }
+        if has_virtio() { Kvm } else { Qemu }
     } else {
-        PHYSICAL
+        Physical
     }
 }
 
@@ -75,48 +75,48 @@ mod tests {
 
     #[test]
     fn a_virtual_machine_is_known_by_its_model() {
-        assert_eq!(kind("innotek GmbH", "VirtualBox", unasked), "virtualbox");
-        assert_eq!(kind("VMware, Inc.", "VMware7,1", unasked), "vmware");
-        assert_eq!(kind("QEMU", "KVM Virtual Machine", unasked), "kvm");
-        assert_eq!(kind("Google", "Google Compute Engine", unasked), "gce");
+        assert_eq!(kind("innotek GmbH", "VirtualBox", unasked), VirtualBox);
+        assert_eq!(kind("VMware, Inc.", "VMware7,1", unasked), Vmware);
+        assert_eq!(kind("QEMU", "KVM Virtual Machine", unasked), Kvm);
+        assert_eq!(kind("Google", "Google Compute Engine", unasked), Gce);
         assert_eq!(
             kind("OpenStack Foundation", "OpenStack Nova", unasked),
-            "openstack"
+            OpenStack
         );
-        assert_eq!(kind("Nutanix", "AHV", unasked), "ahv");
-        assert_eq!(kind("Bochs", "Bochs", unasked), "bochs");
+        assert_eq!(kind("Nutanix", "AHV", unasked), Ahv);
+        assert_eq!(kind("Bochs", "Bochs", unasked), Bochs);
         let parallels = "Parallels ARM Virtual Machine";
         assert_eq!(
             kind("Parallels International GmbH.", parallels, unasked),
-            "parallels"
+            Parallels
         );
     }
 
     #[test]
     fn or_by_who_made_it() {
         let hyperv = kind("Microsoft Corporation", "Virtual Machine", unasked);
-        assert_eq!(hyperv, "hyperv");
-        assert_eq!(kind("Xen", "HVM domU", unasked), "xen");
-        assert_eq!(kind("Amazon EC2", "t3.micro", unasked), "kvm");
+        assert_eq!(hyperv, HyperV);
+        assert_eq!(kind("Xen", "HVM domU", unasked), Xen);
+        assert_eq!(kind("Amazon EC2", "t3.micro", unasked), Kvm);
     }
 
     #[test]
     fn a_machine_of_qemus_is_kvms_if_it_has_a_device_of_kvms() {
         let model = "Standard PC (Q35 + ICH9, 2009)";
-        assert_eq!(kind("QEMU", model, || true), "kvm");
-        assert_eq!(kind("QEMU", model, || false), "qemu");
-        assert_eq!(kind("QEMU", "QEMU Virtual Machine", || false), "qemu");
+        assert_eq!(kind("QEMU", model, || true), Kvm);
+        assert_eq!(kind("QEMU", model, || false), Qemu);
+        assert_eq!(kind("QEMU", "QEMU Virtual Machine", || false), Qemu);
     }
 
     #[test]
     fn anything_else_is_a_physical_machine() {
-        assert_eq!(kind("Dell Inc.", "PowerEdge R650", unasked), PHYSICAL);
+        assert_eq!(kind("Dell Inc.", "PowerEdge R650", unasked), Physical);
         // Microsoft makes machines too.
         let surface = kind("Microsoft Corporation", "Surface Laptop 5", unasked);
-        assert_eq!(surface, PHYSICAL);
-        assert_eq!(kind("", "", unasked), PHYSICAL);
+        assert_eq!(surface, Physical);
+        assert_eq!(kind("", "", unasked), Physical);
         // One of Amazon's that's a whole machine to itself.
-        assert_eq!(kind("Amazon EC2", "c5.metal", unasked), PHYSICAL);
+        assert_eq!(kind("Amazon EC2", "c5.metal", unasked), Physical);
     }
 
     #[test]

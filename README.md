@@ -176,7 +176,8 @@ up to two seconds. `gather_with(Fqdn::Skip)` doesn't ask, and
 - LXC is told by a control group under `/lxc/`. facter's rule for it never
   matches what the kernel writes.
 - On FreeBSD, VirtualBox is `virtualbox` as it is elsewhere, where facter has
-  the kernel's `vbox`. NetBSD's kinds are given facter's names from other
+  the kernel's `vbox`, and a kind the kernel names that isn't known here is
+  `generic`, where facter passes the name on. NetBSD's kinds are given facter's names from other
   systems, as facter doesn't run there.
 - Memory is given in bytes only.
 - `services` lists the installed Windows services. facter has no such fact.

@@ -17,10 +17,6 @@ pub(crate) struct Topology {
     pub(crate) threads: Option<usize>,
 }
 
-/// A virtual machine whose kind nothing says. It's FreeBSD's word for one,
-/// which facter passes on. Windows has no way to say as much.
-pub(crate) const GENERIC: &str = "generic";
-
 /// Asks the resolver for a host's canonical name.
 pub(crate) const AI_CANONNAME: i32 = libc::AI_CANONNAME;
 

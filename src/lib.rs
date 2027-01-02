@@ -71,6 +71,7 @@ use sysinfo::{CpuRefreshKind, Motherboard, Networks, System};
 pub use mountpoints::{Mountpoint, Space};
 pub use networking::{Binding, Binding6, Interface, KnownBy, Networking, short_name};
 pub use os::{Distro, MacVersion, Macosx, Os, Release, Windows};
+pub use virtualization::Virtualization;
 
 /// Why facts couldn't be gathered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,9 +132,10 @@ pub struct Facts {
     /// container.
     pub is_virtual: bool,
     /// What kind of machine it is: `physical`, or what it runs in, such as
-    /// `kvm`, `vmware`, `hyperv` or `docker`.
+    /// `kvm`, `vmware`, `hyperv` or `docker`. It's written by facter's name
+    /// for it.
     #[serde(rename = "virtual")]
-    pub virtualization: String,
+    pub virtualization: Virtualization,
     /// Every filesystem that's mounted, by the path it's mounted at. Left out
     /// if they couldn't be listed, which `errors` then says, and on Windows,
     /// whose volumes aren't read yet.
@@ -301,7 +303,7 @@ fn gather_named(hostname: Option<&str>, canonical: Option<&str>) -> Result<Facts
             platform::dhcp_servers(),
         ),
         dmi,
-        is_virtual: virtualization::is_virtual(&virtualization),
+        is_virtual: virtualization.is_virtual(),
         virtualization,
         mountpoints,
         filesystems: mounts.filesystems,

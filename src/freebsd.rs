@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use sysinfo::System;
 
+use crate::Virtualization::{self, *};
 use crate::bsd_mounts::bit;
 use crate::mountpoints::Mounts;
 use crate::networking::Listed;
@@ -12,9 +13,7 @@ use crate::os::Os;
 use crate::route_socket::Layout;
 use crate::sysctl::text;
 use crate::sysctl_number::number;
-use crate::unix::GENERIC;
 use crate::unix::Topology;
-use crate::virtualization::PHYSICAL;
 use crate::{Dmi, Processors};
 
 pub(crate) use crate::bsd::dhcp_servers;
@@ -72,29 +71,32 @@ pub(crate) fn processors(system: &System) -> Processors {
 
 /// The kind of machine this is, which the kernel says: whether it's in a
 /// jail, and what it's a guest of.
-pub(crate) fn virtualization(_dmi: &Dmi) -> String {
+pub(crate) fn virtualization(_dmi: &Dmi) -> Virtualization {
     let jailed = number(c"security.jail.jailed").is_some_and(|jailed| jailed != 0);
     kind(jailed, text(c"kern.vm_guest").as_deref())
 }
 
-/// The kind of machine the kernel describes, named as facter names it. A kind
-/// facter has no other name for keeps the kernel's, such as `bhyve`.
+/// The kind of machine the kernel describes. One it has a name for that
+/// isn't known here is still a virtual machine of some kind.
 ///
 /// Xen's first domain isn't told from its others, as the kernel calls them
 /// the same.
-fn kind(jailed: bool, guest: Option<&str>) -> String {
+fn kind(jailed: bool, guest: Option<&str>) -> Virtualization {
     if jailed {
-        return "jail".to_string();
+        return Jail;
     }
-    let named = match guest {
-        None | Some("none") => PHYSICAL,
-        Some("hv") => "hyperv",
-        Some("vbox") => "virtualbox",
-        Some("xen") => "xenu",
-        Some("generic") => GENERIC,
-        Some(other) => other,
-    };
-    named.to_string()
+    match guest {
+        None | Some("none") => Physical,
+        Some("hv") => HyperV,
+        Some("vbox") => VirtualBox,
+        Some("xen") => XenGuest,
+        Some("kvm") => Kvm,
+        Some("vmware") => Vmware,
+        Some("bhyve") => Bhyve,
+        Some("parallels") => Parallels,
+        Some("nvmm") => Nvmm,
+        Some(_) => Generic,
+    }
 }
 
 /// The interface the system would leave by to reach an address.
@@ -123,18 +125,19 @@ mod tests {
 
     #[test]
     fn the_kind_of_machine_is_named_as_facter_names_it() {
-        assert_eq!(kind(false, Some("none")), PHYSICAL);
-        assert_eq!(kind(false, None), PHYSICAL);
-        assert_eq!(kind(false, Some("hv")), "hyperv");
-        assert_eq!(kind(false, Some("vbox")), "virtualbox");
-        assert_eq!(kind(false, Some("xen")), "xenu");
-        assert_eq!(kind(false, Some("generic")), GENERIC);
-        // The kernel's own name, where facter has no other.
-        assert_eq!(kind(false, Some("kvm")), "kvm");
-        assert_eq!(kind(false, Some("bhyve")), "bhyve");
+        assert_eq!(kind(false, Some("none")), Physical);
+        assert_eq!(kind(false, None), Physical);
+        assert_eq!(kind(false, Some("hv")), HyperV);
+        assert_eq!(kind(false, Some("vbox")), VirtualBox);
+        assert_eq!(kind(false, Some("xen")), XenGuest);
+        assert_eq!(kind(false, Some("kvm")), Kvm);
+        assert_eq!(kind(false, Some("bhyve")), Bhyve);
+        assert_eq!(kind(false, Some("generic")), Generic);
+        // One the kernel has a name for that isn't known here.
+        assert_eq!(kind(false, Some("something-new")), Generic);
         // A jail is a jail, whatever the machine it's on.
-        assert_eq!(kind(true, Some("kvm")), "jail");
-        assert_eq!(kind(true, Some("none")), "jail");
+        assert_eq!(kind(true, Some("kvm")), Jail);
+        assert_eq!(kind(true, Some("none")), Jail);
     }
 
     #[test]

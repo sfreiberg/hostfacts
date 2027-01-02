@@ -198,7 +198,7 @@ fn the_kind_of_machine_is_told_by_the_model_windows_gives() {
         panic!("Windows didn't say who made the machine and what it is");
     };
     let hyperv = manufacturer.starts_with("microsoft") && model.starts_with("virtual machine");
-    assert_eq!(facts.virtualization == "hyperv", hyperv, "{model}");
+    assert_eq!(facts.virtualization.as_str() == "hyperv", hyperv, "{model}");
     if hyperv {
         assert!(facts.is_virtual);
     }
